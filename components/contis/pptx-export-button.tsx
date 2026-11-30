@@ -20,7 +20,7 @@ import {
   Loading03Icon,
 } from "@hugeicons/core-free-icons"
 import { listPptxFiles, exportContiToPptx } from "@/lib/actions/pptx-export"
-import { buildArrangementItems } from "@/lib/utils/arrangement-items"
+import { buildPptxSongData, countPptxSongSlides } from "@/lib/utils/pptx-helpers"
 import type { ContiWithSongs, PptxDriveFile } from "@/lib/types"
 
 type Step = "file-list" | "mode-select" | "confirm"
@@ -48,33 +48,19 @@ export function PptxExportButton({ conti, iconOnly = false }: PptxExportButtonPr
   const [outputFileName, setOutputFileName] = useState("")
   const [separateMashups, setSeparateMashups] = useState(false)
 
-  // Songs eligible for export (have sectionOrder configured)
-  const eligibleSongs = useMemo(() => {
-    const sources = separateMashups
-      ? conti.songs.map((song) => ({
-          title: song.song.name,
-          sectionOrder: song.overrides.sectionOrder,
-        }))
-      : buildArrangementItems(conti.songs).map((item) => ({
-          title: item.displayTitle,
-          sectionOrder: item.sectionOrder,
-        }))
-
-    return sources
-      .filter((source) => source.sectionOrder.length > 0)
-      .slice(0, 4)
-  }, [conti.songs, separateMashups])
+  const eligibleSongs = useMemo(
+    () => buildPptxSongData(conti.songs, SECTION_PREFIX, { separateMashups }),
+    [conti.songs, separateMashups],
+  )
 
   const hasEligibleSongs = eligibleSongs.length > 0
 
   // Auto-generated section names for summary
   const sectionSummary = useMemo(() => {
-    return eligibleSongs.map((source, idx) => ({
-      sectionName: `${SECTION_PREFIX} ${idx + 1}`,
+    return eligibleSongs.map((source) => ({
+      sectionName: source.section_name,
       songName: source.title,
-      slideCount: source.sectionOrder.filter(
-        (s) => s.trim().toLowerCase() !== "intro"
-      ).length,
+      slideCount: countPptxSongSlides(source),
     }))
   }, [eligibleSongs])
 
@@ -320,6 +306,7 @@ export function PptxExportButton({ conti, iconOnly = false }: PptxExportButtonPr
 
             <div className="flex flex-col gap-1.5">
               <p className="text-sm font-medium">곡 목록</p>
+              <p className="text-xs text-muted-foreground">제목 제외, 곡 끝 빈 장 포함</p>
               <div className="space-y-1">
                 {sectionSummary.map((item, idx) => (
                   <div key={idx} className="flex justify-between text-sm">
@@ -328,7 +315,7 @@ export function PptxExportButton({ conti, iconOnly = false }: PptxExportButtonPr
                       {item.songName}
                     </span>
                     <span className="tabular-nums text-xs text-muted-foreground">
-                      ~{item.slideCount}슬라이드
+                      {item.slideCount}슬라이드
                     </span>
                   </div>
                 ))}
