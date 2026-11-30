@@ -10,6 +10,7 @@ import shutil
 import unicodedata
 import urllib.request
 import urllib.parse
+import uuid
 import zipfile
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -1145,21 +1146,61 @@ def process_song_section(prs, song, section, slide_id_map, shared_base_slide_id)
     return len(generated_slide_ids)
 
 
+def clone_song_section(prs, previous_section, name, slide_id_map, shared_base_slide_id):
+    """Add a song section right after an already processed one.
+
+    Templates only ship a fixed number of song sections, so extra songs get a
+    copy of the previous song's title slide plus a disposable base slide that
+    process_song_section replaces with generated lyric slides.
+    """
+    ns_fn = previous_section.get('ns_fn', _pn)
+    previous_el = previous_section['element']
+    previous_ids = [
+        int(el.get('id'))
+        for el in previous_el.find(ns_fn('sldIdLst')).findall(ns_fn('sldId'))
+    ]
+
+    _, title_sid, _ = duplicate_slide(prs, slide_id_map[previous_ids[0]]['slide'])
+    move_slide_id_after(prs, title_sid, previous_ids[-1])
+    _, base_sid, _ = duplicate_slide(prs, slide_id_map[shared_base_slide_id]['slide'])
+    move_slide_id_after(prs, base_sid, title_sid)
+
+    section_el = etree.Element(ns_fn('section'))
+    section_el.set('name', name)
+    section_el.set('id', '{' + str(uuid.uuid4()).upper() + '}')
+    sld_id_lst = etree.SubElement(section_el, ns_fn('sldIdLst'))
+    for sid in (title_sid, base_sid):
+        etree.SubElement(sld_id_lst, ns_fn('sldId')).set('id', str(sid))
+    previous_el.addnext(section_el)
+
+    return {
+        'name': name,
+        'id': section_el.get('id'),
+        'slide_ids': [title_sid, base_sid],
+        'element': section_el,
+        'ns_fn': ns_fn,
+    }
+
+
 def process_all_songs(prs, songs, sections=None, slide_id_map=None):
-    """Process all songs in the presentation."""
+    """Process all songs in the presentation.
+
+    A song whose section is missing from the template gets a cloned section
+    after the previous song's, so setlists longer than the template still export.
+    """
     if sections is None:
         sections = parse_sections(prs)
     if slide_id_map is None:
         slide_id_map = get_slide_id_map(prs)
 
     song_sections = []
-    for song in songs:
+    for index, song in enumerate(songs):
         section_name = song.get('section_name', '')
         if not section_name:
             raise ValueError(f"Song '{song.get('title', '?')}' has no section_name")
 
         section = find_section_by_name(sections, section_name)
-        if section is None:
+        if section is None and index == 0:
             available = [s['name'] for s in sections]
             raise ValueError(
                 f"Section '{section_name}' not found in template. "
@@ -1170,7 +1211,7 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
     # Find shared base slide from song sections only, so scripture bases cannot be selected.
     shared_base_slide_id = None
     for _, section in song_sections:
-        if len(section['slide_ids']) >= 2:
+        if section is not None and len(section['slide_ids']) >= 2:
             candidate_id = section['slide_ids'][1]
             candidate_slide = slide_id_map[candidate_id]['slide']
             textbox = get_first_textbox(candidate_slide)
@@ -1181,7 +1222,7 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
     # If no song section had a text-bearing base, fall back to first song section's slide_ids[1]
     if shared_base_slide_id is None:
         for _, section in song_sections:
-            if len(section['slide_ids']) >= 2:
+            if section is not None and len(section['slide_ids']) >= 2:
                 shared_base_slide_id = section['slide_ids'][1]
                 break
 
@@ -1191,10 +1232,17 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
     total_slides = 0
     songs_processed = 0
 
+    previous_section = None
     for song, section in song_sections:
+        if section is None:
+            section = clone_song_section(
+                prs, previous_section, song['section_name'], slide_id_map, shared_base_slide_id
+            )
+            slide_id_map = get_slide_id_map(prs)
         slides = process_song_section(prs, song, section, slide_id_map, shared_base_slide_id)
         total_slides += slides
         songs_processed += 1
+        previous_section = section
 
         slide_id_map = get_slide_id_map(prs)
 

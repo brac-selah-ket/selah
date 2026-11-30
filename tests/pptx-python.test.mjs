@@ -325,3 +325,146 @@ print(json.dumps({
     updated_text: 'after grouped',
   });
 });
+
+const songDeckScript = `
+import importlib.util
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+from lxml import etree
+from pptx import Presentation
+
+spec = importlib.util.spec_from_file_location("pptx_api", Path(os.environ.get("PPTX_MODULE", "api/pptx.py")))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+prs = Presentation()
+title_layout, lyrics_layout = prs.slide_layouts[5], prs.slide_layouts[6]
+ext_lst = etree.SubElement(prs._element, module._pn("extLst"))
+ext = etree.SubElement(ext_lst, module._pn("ext"), uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}")
+section_lst = etree.SubElement(ext, module._p14n("sectionLst"))
+
+def add_section(name, slides):
+    section = etree.SubElement(section_lst, module._p14n("section"), name=name, id="{%s}" % name)
+    sld_id_lst = etree.SubElement(section, module._p14n("sldIdLst"))
+    for layout, text in slides:
+        slide = prs.slides.add_slide(layout)
+        for placeholder in list(slide.placeholders):
+            placeholder._element.getparent().remove(placeholder._element)
+        slide.shapes.add_textbox(0, 0, 1000000, 1000000).text = text
+        etree.SubElement(sld_id_lst, module._p14n("sldId"), id=str(slide.slide_id))
+
+add_section("시작", [(title_layout, "start")])
+for n in range(1, 5):
+    add_section(f"찬양 {n}", [(title_layout, f"template title {n}"), (lyrics_layout, "base lyrics"), (lyrics_layout, "old lyrics")])
+add_section("기도 봉헌 광고", [(title_layout, "prayer")])
+
+songs = json.loads(sys.argv[1])
+stats = module.process_export(prs, songs)
+output = io.BytesIO()
+prs.save(output)
+output.seek(0)
+saved = Presentation(output)
+by_id = {slide.slide_id: slide for slide in saved.slides}
+
+def describe(slide):
+    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else None
+    texts = [shape.text_frame.text for shape in slide.shapes if shape.has_text_frame]
+    return [slide.slide_layout.name, texts[0] if texts else None, notes]
+
+sections = module.parse_sections(saved)
+print(json.dumps({
+    "stats": {key: stats[key] for key in ("songs_processed", "slides_generated")},
+    "total": len(saved.slides),
+    "sections_follow_deck_order": [sid for s in sections for sid in s["slide_ids"]] == [s.slide_id for s in saved.slides],
+    "unique_section_ids": len({s["id"] for s in sections}) == len(sections),
+    "sections": {s["name"]: [describe(by_id[sid]) for sid in s["slide_ids"]] for s in sections},
+}, ensure_ascii=False))
+`;
+
+function regressionSong(n) {
+  return {
+    title: `곡 ${n}`,
+    section_name: `찬양 ${n}`,
+    section_order: ['Intro', 'V', 'C', '성찬'],
+    lyrics: [`${n} verse a`, `${n} verse b`, `${n} chorus`],
+    section_lyrics_map: { 1: [0, 1], 2: [2] },
+  };
+}
+
+function runSongDeck(songCount, env = {}) {
+  const songs = Array.from({ length: songCount }, (_, i) => regressionSong(i + 1));
+  const result = spawnSync(pythonExecutable, ['-c', songDeckScript, JSON.stringify(songs)], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout.trim());
+}
+
+function expectedSongSection(n, titleLayout) {
+  return [
+    [titleLayout, `곡 ${n}`, null],
+    ['Blank', `${n} verse a`, 'V-1'],
+    ['Blank', `${n} verse b`, 'V-2'],
+    ['Blank', `${n} chorus`, 'C'],
+    ['Blank', '', '성찬'],
+    ['Blank', '', null],
+  ];
+}
+
+function untouchedSongSection(n) {
+  return [
+    ['Title Only', `template title ${n}`, null],
+    ['Blank', 'base lyrics', null],
+    ['Blank', 'old lyrics', null],
+  ];
+}
+
+for (const songCount of [1, 2, 3, 4]) {
+  test(`${songCount}-song export keeps the existing deck layout`, () => {
+    const sections = { '시작': [['Title Only', 'start', null]] };
+    for (let n = 1; n <= 4; n += 1) {
+      sections[`찬양 ${n}`] = n <= songCount ? expectedSongSection(n, 'Title Only') : untouchedSongSection(n);
+    }
+    sections['기도 봉헌 광고'] = [['Title Only', 'prayer', null]];
+
+    assert.deepEqual(runSongDeck(songCount), {
+      stats: { songs_processed: songCount, slides_generated: songCount * 5 },
+      total: 2 + songCount * 6 + (4 - songCount) * 3,
+      sections_follow_deck_order: true,
+      unique_section_ids: true,
+      sections,
+    });
+  });
+}
+
+for (const songCount of [5, 6, 8]) {
+  test(`${songCount}-song export clones song sections after 찬양 4`, () => {
+    const deck = runSongDeck(songCount);
+    const songSectionNames = Array.from({ length: songCount }, (_, i) => `찬양 ${i + 1}`);
+
+    assert.deepEqual(Object.keys(deck.sections), ['시작', ...songSectionNames, '기도 봉헌 광고']);
+    for (let n = 1; n <= songCount; n += 1) {
+      assert.deepEqual(deck.sections[`찬양 ${n}`], expectedSongSection(n, 'Title Only'), `찬양 ${n}`);
+    }
+    assert.deepEqual(deck.stats, { songs_processed: songCount, slides_generated: songCount * 5 });
+    assert.equal(deck.total, 2 + songCount * 6);
+    assert.equal(deck.sections_follow_deck_order, true);
+    assert.equal(deck.unique_section_ids, true);
+  });
+}
+
+test('first song section missing from the template still fails', () => {
+  const song = { ...regressionSong(1), section_name: '찬양 9' };
+  const result = spawnSync(pythonExecutable, ['-c', songDeckScript, JSON.stringify([song])], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Section '찬양 9' not found in template/);
+});
