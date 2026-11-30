@@ -15,6 +15,16 @@ type PptxSongSource = Pick<
   title: string;
 };
 
+/** Matches process_song_section's generated count; the existing title is retained. */
+export function countPptxSongSlides(
+  song: Pick<PptxExportSongData, 'section_order' | 'section_lyrics_map'>,
+): number {
+  return song.section_order.reduce((count, section, index) => {
+    if (section.trim().toLowerCase() === 'intro') return count;
+    return count + Math.max(song.section_lyrics_map[index]?.length ?? 0, 1);
+  }, 1); // Final blank slide.
+}
+
 /**
  * Build PPTX export song data from conti songs.
  * Section names are auto-generated: `${prefix} ${1-based index}`.
