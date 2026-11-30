@@ -28,8 +28,8 @@ export function countPptxSongSlides(
 /**
  * Build PPTX export song data from conti songs.
  * Section names are auto-generated: `${prefix} ${1-based index}`.
- * Only songs with sectionOrder configured are included.
- * Max 4 songs (matches typical worship setlist and PPT template sections).
+ * Only songs with sectionOrder configured are included. There is no song cap:
+ * api/pptx.py clones a section for songs beyond the template's song sections.
  */
 export function buildPptxSongData(
   songs: ContiSongWithSong[],
@@ -52,7 +52,6 @@ export function buildPptxSongData(
 
   return sources
     .filter((source) => source.sectionOrder.length > 0)
-    .slice(0, 4)
     .map((source, idx) => ({
       title: source.title,
       section_name: `${prefix} ${idx + 1}`,
