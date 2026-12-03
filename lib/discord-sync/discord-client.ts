@@ -77,6 +77,51 @@ export function toSelectOptions(options: DiscordSelectOption[]): DiscordSelectOp
   }));
 }
 
+export const DISCORD_MESSAGE_LIMIT = 2000;
+
+/**
+ * Splits text into messages Discord accepts, breaking at line ends where it can
+ * and inside a line only when that line alone is over the limit.
+ */
+export function splitDiscordMessage(content: string, limit = DISCORD_MESSAGE_LIMIT): string[] {
+  const parts: string[] = [];
+  let current: string | null = null;
+
+  for (const line of content.split('\n')) {
+    for (const piece of hardWrap(line, limit)) {
+      const candidate: string = current === null ? piece : `${current}\n${piece}`;
+      if (candidate.length <= limit) {
+        current = candidate;
+      } else {
+        parts.push(current ?? '');
+        current = piece;
+      }
+    }
+  }
+  if (current !== null) parts.push(current);
+
+  return parts.filter((part) => part.trim().length > 0);
+}
+
+function hardWrap(line: string, limit: number): string[] {
+  const pieces: string[] = [];
+  let rest = line;
+  while (rest.length > limit) {
+    let cut = limit;
+    // Never split a surrogate pair, or an emoji turns into two broken characters.
+    if (cut > 1 && /[\uDC00-\uDFFF]/.test(rest[cut])) cut -= 1;
+    pieces.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  pieces.push(rest);
+  return pieces;
+}
+
+export interface DiscordTextFile {
+  name: string;
+  content: string;
+}
+
 function getBotToken(): string {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) {
@@ -85,9 +130,13 @@ function getBotToken(): string {
   return token;
 }
 
+function getAuthHeaders(): HeadersInit {
+  return { Authorization: `Bot ${getBotToken()}` };
+}
+
 function getHeaders(): HeadersInit {
   return {
-    Authorization: `Bot ${getBotToken()}`,
+    ...getAuthHeaders(),
     'Content-Type': 'application/json',
   };
 }
@@ -159,6 +208,36 @@ export async function sendThreadMessage(threadId: string, content: string): Prom
   );
 
   return parseDiscordResponse<{ id: string }>(response, 'Failed to send thread message');
+}
+
+/**
+ * Posts to a text channel with mentions disabled, so text a model wrote can
+ * never ping @everyone. An optional text file goes up in the same message.
+ */
+export async function sendChannelMessage(channelId: string, content: string, file?: DiscordTextFile): Promise<{ id: string }> {
+  const payload = {
+    content,
+    allowed_mentions: { parse: [] },
+    ...(file ? { attachments: [{ id: 0, filename: file.name }] } : {}),
+  };
+
+  let init: RequestInit;
+  if (file) {
+    const form = new FormData();
+    form.append('payload_json', JSON.stringify(payload));
+    form.append('files[0]', new Blob([file.content], { type: 'text/plain; charset=utf-8' }), file.name);
+    init = { method: 'POST', headers: getAuthHeaders(), body: form };
+  } else {
+    init = { method: 'POST', headers: getHeaders(), body: JSON.stringify(payload) };
+  }
+
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages`,
+    init,
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Send channel message' },
+  );
+
+  return parseDiscordResponse<{ id: string }>(response, 'Failed to send channel message');
 }
 
 export async function editThreadMessage(threadId: string, messageId: string, content: string): Promise<{ id: string }> {

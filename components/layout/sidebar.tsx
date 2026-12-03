@@ -10,6 +10,7 @@ import {
   Playlist01Icon,
   Calendar03Icon,
   Logout01Icon,
+  Mic01Icon,
 } from "@hugeicons/core-free-icons"
 import { useSidebarHeader } from "@/components/layout/sidebar-header-context"
 import { Sheet, SheetContent } from "@/components/ui/sheet"
@@ -31,6 +32,11 @@ const navItems = [
     label: "찬양 라이브러리",
     href: "/songs",
     icon: MusicNoteSquare01Icon,
+  },
+  {
+    label: "회의 요약",
+    href: "/meetings",
+    icon: Mic01Icon,
   },
 ]
 
