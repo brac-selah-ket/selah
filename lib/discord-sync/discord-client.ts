@@ -117,11 +117,6 @@ function hardWrap(line: string, limit: number): string[] {
   return pieces;
 }
 
-export interface DiscordTextFile {
-  name: string;
-  content: string;
-}
-
 function getBotToken(): string {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) {
@@ -130,13 +125,9 @@ function getBotToken(): string {
   return token;
 }
 
-function getAuthHeaders(): HeadersInit {
-  return { Authorization: `Bot ${getBotToken()}` };
-}
-
 function getHeaders(): HeadersInit {
   return {
-    ...getAuthHeaders(),
+    Authorization: `Bot ${getBotToken()}`,
     'Content-Type': 'application/json',
   };
 }
@@ -210,34 +201,34 @@ export async function sendThreadMessage(threadId: string, content: string): Prom
   return parseDiscordResponse<{ id: string }>(response, 'Failed to send thread message');
 }
 
-/**
- * Posts to a text channel with mentions disabled, so text a model wrote can
- * never ping @everyone. An optional text file goes up in the same message.
- */
-export async function sendChannelMessage(channelId: string, content: string, file?: DiscordTextFile): Promise<{ id: string }> {
-  const payload = {
-    content,
-    allowed_mentions: { parse: [] },
-    ...(file ? { attachments: [{ id: 0, filename: file.name }] } : {}),
-  };
-
-  let init: RequestInit;
-  if (file) {
-    const form = new FormData();
-    form.append('payload_json', JSON.stringify(payload));
-    form.append('files[0]', new Blob([file.content], { type: 'text/plain; charset=utf-8' }), file.name);
-    init = { method: 'POST', headers: getAuthHeaders(), body: form };
-  } else {
-    init = { method: 'POST', headers: getHeaders(), body: JSON.stringify(payload) };
-  }
-
+/** Posts to a channel or thread with mentions disabled, so text a model wrote can never ping @everyone. */
+export async function sendChannelMessage(channelId: string, content: string): Promise<{ id: string }> {
   const response = await fetchWithTimeout(
     `${DISCORD_API_BASE}/channels/${channelId}/messages`,
-    init,
+    {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+    },
     { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Send channel message' },
   );
 
   return parseDiscordResponse<{ id: string }>(response, 'Failed to send channel message');
+}
+
+/** Replaces the deferred reply of a slash command. Interaction tokens stop working 15 minutes after the command. */
+export async function editInteractionResponse(applicationId: string, interactionToken: string, content: string): Promise<void> {
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(interactionToken)}/messages/@original`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+    },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Edit interaction response' },
+  );
+
+  await parseDiscordResponse<unknown>(response, 'Failed to edit interaction response');
 }
 
 export async function editThreadMessage(threadId: string, messageId: string, content: string): Promise<{ id: string }> {

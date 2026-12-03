@@ -5,8 +5,7 @@ type Env = Partial<Record<string, string | undefined>>;
 export const DEFAULT_TRANSCRIBE_MODEL = 'google/gemini-3.5-transcribe';
 export const DEFAULT_SUMMARY_MODEL = 'google/gemini-3.8-flash';
 
-const DISCORD_ENV_NAMES = ['DISCORD_BOT_TOKEN', 'DISCORD_MEETING_CHANNEL_ID'] as const;
-// The same names requireR2Config checks, listed so a 503 can name every missing one at once.
+// The same names requireR2Config checks, listed so the reply can name every missing one at once.
 const R2_ENV_NAMES = [
   'CLOUDFLARE_ACCOUNT_ID',
   'R2_ACCESS_KEY_ID',
@@ -27,14 +26,28 @@ export interface MeetingStorageConfig {
   bucketName: string;
 }
 
-export function requireMeetingChannelId(env: Env = process.env): string {
-  return readRequiredEnv(env, DISCORD_ENV_NAMES).DISCORD_MEETING_CHANNEL_ID;
+export interface MeetingSummaryConfig {
+  storage: MeetingStorageConfig;
+  /** DISCORD_MEETING_CHANNEL_ID, or the channel the command ran in when it is unset. */
+  channelId: string;
 }
 
-export function requireMeetingStorageConfig(env: Env = process.env): MeetingStorageConfig {
-  readRequiredEnv(env, R2_ENV_NAMES);
+export function requireMeetingSummaryConfig(env: Env, invokingChannelId: string | undefined): MeetingSummaryConfig {
+  const channelId = env.DISCORD_MEETING_CHANNEL_ID?.trim() || invokingChannelId;
+  const missing = [
+    ...(env.DISCORD_BOT_TOKEN?.trim() ? [] : ['DISCORD_BOT_TOKEN']),
+    ...(channelId ? [] : ['DISCORD_MEETING_CHANNEL_ID']),
+    ...R2_ENV_NAMES.filter((name) => !env[name]?.trim()),
+  ];
+  if (missing.length > 0 || !channelId) {
+    throw new MeetingConfigError(missing);
+  }
+
   const r2 = requireR2Config(env);
-  return { r2, bucketName: env.R2_MEETING_BUCKET_NAME?.trim() || r2.bucketName };
+  return {
+    storage: { r2, bucketName: env.R2_MEETING_BUCKET_NAME?.trim() || r2.bucketName },
+    channelId,
+  };
 }
 
 export function getMeetingModels(env: Env = process.env): { transcribe: string; summary: string } {
@@ -42,23 +55,4 @@ export function getMeetingModels(env: Env = process.env): { transcribe: string; 
     transcribe: env.MEETING_TRANSCRIBE_MODEL?.trim() || DEFAULT_TRANSCRIBE_MODEL,
     summary: env.MEETING_SUMMARY_MODEL?.trim() || DEFAULT_SUMMARY_MODEL,
   };
-}
-
-function readRequiredEnv<const Name extends string>(env: Env, names: readonly Name[]): Record<Name, string> {
-  const values = {} as Record<Name, string>;
-  const missing: string[] = [];
-
-  for (const name of names) {
-    const value = env[name]?.trim();
-    if (value) {
-      values[name] = value;
-    } else {
-      missing.push(name);
-    }
-  }
-
-  if (missing.length > 0) {
-    throw new MeetingConfigError(missing);
-  }
-  return values;
 }

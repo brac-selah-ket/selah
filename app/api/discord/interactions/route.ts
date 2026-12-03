@@ -5,8 +5,13 @@ import { verifyDiscordInteraction } from '@/lib/discord-sync/interaction-verify'
 import { parseWorshipThreadName } from '@/lib/discord-sync/cron-state';
 import { updateRoleSelectionInSheet } from '@/lib/discord-sync/google-sheets';
 import { checkAndSendWorshipPrepReadyNotification } from '@/lib/discord-sync/worship-prep-notifications';
+import { handleMeetingCommand } from '@/lib/meetings/commands';
+
+// /회의요약 keeps working in after() until the summary is posted.
+export const maxDuration = 800;
 
 const DISCORD_PING = 1;
+const APPLICATION_COMMAND = 2;
 const MESSAGE_COMPONENT = 3;
 const PONG = 1;
 const CHANNEL_MESSAGE_WITH_SOURCE = 4;
@@ -24,6 +29,8 @@ function isSupportedCustomId(customId: string): boolean {
 }
 
 interface DiscordInteractionData {
+  name?: string;
+  options?: Array<{ name: string; value?: unknown }>;
   custom_id?: string;
   values?: string[];
 }
@@ -31,6 +38,8 @@ interface DiscordInteractionData {
 interface DiscordInteraction {
   id: string;
   type: number;
+  application_id?: string;
+  token?: string;
   channel_id?: string;
   channel?: {
     id?: string;
@@ -88,6 +97,13 @@ export async function POST(request: NextRequest) {
 
   if (interaction.type === DISCORD_PING) {
     return NextResponse.json({ type: PONG });
+  }
+
+  if (interaction.type === APPLICATION_COMMAND) {
+    const reply = handleMeetingCommand(interaction, (task) => after(task));
+    if (reply) {
+      return NextResponse.json(reply);
+    }
   }
 
   if (interaction.type === MESSAGE_COMPONENT) {
