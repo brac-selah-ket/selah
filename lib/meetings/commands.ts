@@ -1,9 +1,8 @@
 import { editInteractionResponse } from '@/lib/discord-sync/discord-client';
 import { MeetingConfigError, requireMeetingSummaryConfig } from './config';
 import { parseCraigLink } from './craig';
-import { describeError } from './errors';
+import { describeError, userMessageFor } from './errors';
 import { defaultMeetingTitle } from './summary';
-import { runMeetingSummaryJob } from './summary-job';
 
 export const MEETING_NOTICE_COMMAND = '회의안내';
 export const MEETING_SUMMARY_COMMAND = '회의요약';
@@ -11,7 +10,7 @@ export const LINK_OPTION = '링크';
 export const TITLE_OPTION = '제목';
 
 export const MEETING_NOTICE_MESSAGE =
-  '🎙️ 이 회의는 Craig로 녹음돼요. 회의가 끝나면 요약만 회의 채널에 올라가고, 원본 녹음과 받아쓰기는 처리 뒤 바로 지워요. 녹음을 원치 않으면 말씀해 주세요.';
+  '🎙️ 이 회의는 Craig로 녹음돼요. 회의가 끝나면 요약만 회의 채널에 올라가요. selah가 요약하려고 받아 처리한 임시 사본(녹음·받아쓰기)은 처리 뒤 지우고, Craig에 있는 원본은 Craig 보관 정책(7일)에 따라 지워져요. 녹음을 원치 않으면 말씀해 주세요.';
 
 const CHANNEL_MESSAGE_WITH_SOURCE = 4;
 const DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE = 5;
@@ -87,7 +86,16 @@ function startMeetingSummary(
     }
   };
 
-  runLater(() => runMeetingSummaryJob({ ...config, link, title, notify }));
+  runLater(async () => {
+    try {
+      // Loaded here, not at the top, so the dropdown path of the interactions route never evaluates ffmpeg and the job.
+      const { runMeetingSummaryJob } = await import('./summary-job');
+      await runMeetingSummaryJob({ ...config, link, title, notify });
+    } catch (error) {
+      console.error('[meetings] Meeting summary job crashed', describeError(error));
+      await notify(`요약을 만들지 못했어요. ${userMessageFor(error)}`);
+    }
+  });
   return { type: DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE, data: { flags: EPHEMERAL } };
 }
 

@@ -2,10 +2,15 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 const nextAfter = vi.hoisted(() => vi.fn());
-const runJob = vi.hoisted(() => vi.fn(async () => {}));
+const runJob = vi.hoisted(() => vi.fn<(job: unknown) => Promise<void>>(async () => {}));
+const editReply = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('next/server', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/server')>()), after: nextAfter }));
 vi.mock('@/lib/meetings/summary-job', () => ({ runMeetingSummaryJob: runJob }));
+vi.mock('@/lib/discord-sync/discord-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/discord-sync/discord-client')>()),
+  editInteractionResponse: editReply,
+}));
 vi.mock('@/lib/discord-sync/interaction-verify', () => ({ verifyDiscordInteraction: vi.fn(async () => true) }));
 vi.mock('@/lib/discord-sync/google-sheets', () => ({ updateRoleSelectionInSheet: vi.fn() }));
 vi.mock('@/lib/cache/invalidation', () => ({ expireWorshipPrepSundayDate: vi.fn() }));
@@ -78,6 +83,28 @@ test('/회의요약 posts to DISCORD_MEETING_CHANNEL_ID when it is set and defau
   expect(job.title).toMatch(/^\d{4}-\d{2}-\d{2} 회의$/);
 });
 
+test('any failure inside after() still reaches the person who ran the command', async () => {
+  runJob.mockRejectedValueOnce(new Error('module failed to load'));
+
+  await POST(summaryCommand([{ name: '링크', value: CRAIG_LINK }]));
+  await nextAfter.mock.calls[0][0]();
+
+  expect(editReply).toHaveBeenCalledWith('app', 'tok', expect.stringMatching(/^요약을 만들지 못했어요\./));
+});
+
+test('the interactions route loads the meeting job only inside after()', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const commands = await readFile(new URL('../lib/meetings/commands.ts', import.meta.url), 'utf8');
+  const route = await readFile(new URL('../app/api/discord/interactions/route.ts', import.meta.url), 'utf8');
+  const staticImports = (source: string) => source.match(/^import .*$/gm)?.join('\n') ?? '';
+
+  for (const heavy of ['summary-job', 'audio-mix', 'zip-tracks', 'transcription', 'ffmpeg-static', "'ai'", '@ai-sdk/gateway']) {
+    expect(staticImports(commands)).not.toContain(heavy);
+    expect(staticImports(route)).not.toContain(heavy);
+  }
+  expect(commands).toContain("await import('./summary-job')");
+});
+
 test('/회의요약 rejects a link that is not Craig without starting anything', async () => {
   const response = await POST(summaryCommand([{ name: '링크', value: 'https://evil.example/rec/AbCdEf1234?key=k3y' }]));
 
@@ -107,7 +134,9 @@ test('/회의안내 answers in the channel with the recording notice and no ment
     type: 4,
     data: { content: MEETING_NOTICE_MESSAGE, allowed_mentions: { parse: [] } },
   });
-  expect(MEETING_NOTICE_MESSAGE).toMatch(/Craig.*요약만.*지워요/);
+  expect(MEETING_NOTICE_MESSAGE).toContain('요약만 회의 채널에 올라가요');
+  expect(MEETING_NOTICE_MESSAGE).toContain('selah가 요약하려고 받아 처리한 임시 사본');
+  expect(MEETING_NOTICE_MESSAGE).toContain('Craig 보관 정책(7일)');
 });
 
 test('unknown commands, signatures, and the component flow behave as before', async () => {

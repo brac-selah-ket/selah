@@ -12,7 +12,6 @@ const DOWNLOAD_FILE_PATTERN = /^[\w-]+(?:\.[a-z0-9]+)+$/;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_RATE_LIMIT_RETRIES = 3;
 const DEFAULT_RETRY_AFTER_SECONDS = 5;
-const MAX_RETRY_AFTER_SECONDS = 60;
 
 // Free recordings have no features, which rules out the single-file mix and mp3.
 const RECORDING_JOB_BODY = { type: 'recording', options: { container: 'zip', format: 'opus' } };
@@ -40,12 +39,16 @@ export interface CraigOutput {
 
 export interface CraigDeps {
   signal?: AbortSignal;
-  sleep?: (ms: number) => Promise<void>;
+  /** Epoch ms after which no wait may end. A longer Retry-After ends the job with a retry hint instead. */
+  deadlineAt?: number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
 }
 
 interface CraigJob {
   status?: string;
+  type?: string;
+  options?: { ignoredTracks?: number[] };
   outputFileName?: string;
   outputSize?: number;
 }
@@ -106,6 +109,7 @@ export async function waitForCraigOutput(
   }
 
   for (;;) {
+    if (job) assertSummarizableJob(job);
     if (job?.status === 'complete') {
       if (!job.outputFileName || !DOWNLOAD_FILE_PATTERN.test(job.outputFileName)) {
         throw new MeetingUserError('Craig가 알 수 없는 파일 이름을 돌려줬어요.');
@@ -121,11 +125,20 @@ export async function waitForCraigOutput(
       );
     }
 
-    await sleep(pollIntervalMs);
+    await sleep(pollIntervalMs, deps.signal);
     job = (await craigApi<{ job?: CraigJob | null }>(link, '/job', 'GET', deps)).job;
     if (!job) {
       throw new MeetingUserError('Craig 작업이 사라졌어요. 다시 해 주세요.');
     }
+  }
+}
+
+// A job someone started from Craig's download page may cover other content or skip speakers.
+function assertSummarizableJob(job: CraigJob): void {
+  if ((job.type && job.type !== 'recording') || (job.options?.ignoredTracks?.length ?? 0) > 0) {
+    throw new MeetingUserError(
+      'Craig 내려받기 페이지에서 다른 작업(다른 종류이거나 일부 트랙을 뺀 작업)이 진행 중이에요. 그 작업이 끝난 뒤 다시 해 주세요.',
+    );
   }
 }
 
@@ -176,6 +189,7 @@ async function craigApi<T>(
   body?: unknown,
 ): Promise<T> {
   const sleep = deps.sleep ?? defaultSleep;
+  const now = deps.now ?? Date.now;
   const url = `${CRAIG_ORIGIN}/api/v1/recordings/${link.recordingId}${path}?key=${encodeURIComponent(link.key)}`;
 
   for (let attempt = 0; ; attempt += 1) {
@@ -189,7 +203,13 @@ async function craigApi<T>(
     });
 
     if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
-      await sleep(retryAfterSeconds(response.headers.get('retry-after')) * 1000);
+      const waitMs = retryAfterMs(response.headers.get('retry-after'), now());
+      if (deps.deadlineAt !== undefined && now() + waitMs > deps.deadlineAt) {
+        throw new MeetingUserError(
+          `Craig가 ${Math.ceil(waitMs / 60_000)}분 뒤에 다시 시도하라고 했어요. 그때 같은 링크로 다시 해 주세요.`,
+        );
+      }
+      await sleep(waitMs, deps.signal);
       continue;
     }
 
@@ -201,12 +221,29 @@ async function craigApi<T>(
   }
 }
 
-function retryAfterSeconds(header: string | null): number {
+/** Retry-After as seconds or an HTTP date. Craig sends seconds. */
+function retryAfterMs(header: string | null, nowMs: number): number {
   const seconds = Number(header);
-  if (!Number.isFinite(seconds) || seconds <= 0) return DEFAULT_RETRY_AFTER_SECONDS;
-  return Math.min(seconds, MAX_RETRY_AFTER_SECONDS);
+  if (header && Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  const date = header ? Date.parse(header) : NaN;
+  if (Number.isFinite(date) && date > nowMs) return date - nowMs;
+  return DEFAULT_RETRY_AFTER_SECONDS * 1000;
 }
 
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

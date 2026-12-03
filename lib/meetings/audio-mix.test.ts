@@ -1,13 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
-import { zipSync } from 'fflate';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { MeetingUserError } from './errors';
-import { mixToSegments, writeTracks } from './audio-mix';
+import { flacSampleCount, mixSegment } from './audio-mix';
 
 const hasFfmpeg = Boolean(ffmpegPath && existsSync(ffmpegPath));
 let dir: string;
@@ -20,47 +18,40 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function makeOpusTrack(seconds: number, frequency: number): Uint8Array {
-  const path = join(dir, `source-${frequency}.opus`);
+function opusTrack(name: string, seconds: number, frequency: number): string {
+  const path = join(dir, name);
   const result = spawnSync(ffmpegPath as string, [
     '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `sine=frequency=${frequency}:duration=${seconds}:sample_rate=48000`,
     '-c:a', 'libopus', '-y', path,
   ]);
   expect(result.status, result.stderr?.toString()).toBe(0);
-  return new Uint8Array(readFileSync(path));
+  return path;
 }
 
-function probe(path: string): string {
-  return spawnSync(ffmpegPath as string, ['-hide_banner', '-i', path]).stderr.toString();
-}
+test.skipIf(!hasFfmpeg)('each segment is a 16 kHz mono 16-bit FLAC of the mixed tracks, and past-the-end is null', async () => {
+  const tracks = [opusTrack('a.opus', 5, 440), opusTrack('b.opus', 3, 660)];
 
-test('zip entries are written under generated names and non-audio files are skipped', async () => {
-  const zip = zipSync({
-    '../../escape.opus': new Uint8Array([1, 2, 3]),
-    '2-someone.ogg': new Uint8Array([4, 5]),
-    'info.txt': new Uint8Array([6]),
-  });
-
-  const tracks = await writeTracks({ fileName: 'abc.zip', bytes: zip }, join(dir, 'tracks'));
-
-  expect(tracks).toEqual([join(dir, 'tracks', 'track-0.opus'), join(dir, 'tracks', 'track-1.ogg')]);
-  expect(Array.from(await readFile(tracks[0]))).toEqual([1, 2, 3]);
-});
-
-test('a zip without audio tracks is refused with a Korean message', async () => {
-  const zip = zipSync({ 'info.txt': new Uint8Array([1]) });
-
-  await expect(writeTracks({ fileName: 'abc.zip', bytes: zip }, join(dir, 'tracks'))).rejects.toThrow(MeetingUserError);
-});
-
-test.skipIf(!hasFfmpeg)('speaker tracks are mixed into 16 kHz mono FLAC segments covering the longest track', async () => {
-  const zip = zipSync({ '1-alice.opus': makeOpusTrack(5, 440), '2-bob.opus': makeOpusTrack(3, 660) });
-  const tracks = await writeTracks({ fileName: 'abc.zip', bytes: zip }, join(dir, 'tracks'));
-
-  const segments = await mixToSegments(tracks, join(dir, 'segments'), { segmentSeconds: 2 });
-
-  expect(segments.map((path) => path.slice(-8))).toEqual(['000.flac', '001.flac', '002.flac']);
-  for (const segment of segments) {
-    expect(probe(segment)).toMatch(/Audio: flac, 16000 Hz, mono/);
+  const samples: Array<number | null> = [];
+  for (const start of [0, 2, 4, 6]) {
+    const flac = await mixSegment(tracks, join(dir, `seg-${start}.flac`), { startSeconds: start, durationSeconds: 2 });
+    samples.push(flac ? flacSampleCount(flac) : null);
   }
+
+  expect(samples).toEqual([32_000, 32_000, 16_000, null]);
+  const probe = spawnSync(ffmpegPath as string, ['-hide_banner', '-i', join(dir, 'seg-0.flac')]).stderr.toString();
+  expect(probe).toMatch(/Audio: flac, 16000 Hz, mono, s16/);
+});
+
+test.skipIf(!hasFfmpeg)('inputs are read as local files only', async () => {
+  await expect(
+    mixSegment(['http://127.0.0.1:9/track.opus'], join(dir, 'out.flac'), { startSeconds: 0, durationSeconds: 1 }),
+  ).rejects.toThrow(/not on whitelist|ffmpeg exited/);
+});
+
+test('flacSampleCount reads STREAMINFO and rejects non-FLAC bytes', () => {
+  const header = new Uint8Array(42);
+  header.set([0x66, 0x4c, 0x61, 0x43]);
+  new DataView(header.buffer).setUint32(8 + 14, 48_000);
+  expect(flacSampleCount(header)).toBe(48_000);
+  expect(flacSampleCount(new Uint8Array(42))).toBe(0);
 });

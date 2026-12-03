@@ -77,7 +77,46 @@ test('waits out Retry-After on 429 and then succeeds', async () => {
     .mockResolvedValueOnce(json(200, { duration: 60 }));
 
   expect(await getCraigDurationSeconds(LINK, { sleep })).toBe(60);
-  expect(sleep).toHaveBeenCalledWith(7000);
+  expect(sleep).toHaveBeenCalledWith(7000, undefined);
+});
+
+test('waits the full Retry-After when it fits in the remaining budget', async () => {
+  fetchMock
+    .mockResolvedValueOnce(json(429, { code: 'rate_limited' }, { 'Retry-After': '500' }))
+    .mockResolvedValueOnce(json(200, { duration: 60 }));
+
+  expect(await getCraigDurationSeconds(LINK, { sleep, now: () => 0, deadlineAt: 600_000 })).toBe(60);
+  expect(sleep).toHaveBeenCalledWith(500_000, undefined);
+});
+
+test('stops with a retry hint when Retry-After does not fit in the remaining budget', async () => {
+  fetchMock.mockResolvedValueOnce(json(429, { code: 'failed_key' }, { 'Retry-After': '500' }));
+
+  await expect(getCraigDurationSeconds(LINK, { sleep, now: () => 0, deadlineAt: 100_000 })).rejects.toThrow(
+    'Craig가 9분 뒤에 다시 시도하라고 했어요.',
+  );
+  expect(sleep).not.toHaveBeenCalled();
+});
+
+test('reads Retry-After given as an HTTP date', async () => {
+  const now = Date.parse('2026-12-03T10:00:00Z');
+  fetchMock
+    .mockResolvedValueOnce(json(429, {}, { 'Retry-After': 'Thu, 03 Dec 2026 10:00:30 GMT' }))
+    .mockResolvedValueOnce(json(200, { duration: 1 }));
+
+  await getCraigDurationSeconds(LINK, { sleep, now: () => now });
+  expect(sleep).toHaveBeenCalledWith(30_000, undefined);
+});
+
+test('a rate-limit wait ends as soon as the job deadline aborts', async () => {
+  const controller = new AbortController();
+  fetchMock.mockResolvedValueOnce(json(429, {}, { 'Retry-After': '300' }));
+
+  const pending = getCraigDurationSeconds(LINK, { signal: controller.signal });
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+  controller.abort(new DOMException('deadline', 'TimeoutError'));
+
+  await expect(pending).rejects.toThrow('deadline');
 });
 
 test('gives up after repeated 429s with a Korean message', async () => {
@@ -115,6 +154,19 @@ test.each(['error', 'cancelled'])('a %s job is reported to the user', async (sta
   fetchMock.mockResolvedValueOnce(json(200, job('queued'))).mockResolvedValueOnce(json(200, job(status)));
 
   await expect(waitForCraigOutput(LINK, { sleep, pollIntervalMs: 1, timeoutMs: 60_000 })).rejects.toThrow(MeetingUserError);
+});
+
+test.each([
+  ['another job type', { type: 'avatars' }],
+  ['skipped speakers', { type: 'recording', options: { ignoredTracks: [2] } }],
+])('refuses to follow a running job with %s', async (_, extra) => {
+  fetchMock
+    .mockResolvedValueOnce(json(400, { code: 'job_exists' }))
+    .mockResolvedValueOnce(json(200, job('running', extra)));
+
+  await expect(waitForCraigOutput(LINK, { sleep, pollIntervalMs: 1, timeoutMs: 60_000 })).rejects.toThrow(
+    /다른 작업\(다른 종류이거나 일부 트랙을 뺀 작업\)/,
+  );
 });
 
 test('stops polling after the timeout', async () => {

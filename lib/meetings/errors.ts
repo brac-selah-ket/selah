@@ -14,6 +14,9 @@ export function userMessageFor(error: unknown): string {
   if (error instanceof MeetingUserError || error instanceof MeetingConfigError) {
     return error.message;
   }
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+    return '처리 시간이 한도를 넘어서 멈췄어요. 잠시 뒤 다시 해 주세요.';
+  }
   if (error instanceof Error && error.name === GATEWAY_AUTH_ERROR_NAME) {
     return 'AI Gateway 인증이 없어요. 로컬은 AI_GATEWAY_API_KEY, Vercel은 OIDC 설정을 확인해 주세요.';
   }

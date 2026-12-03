@@ -13,20 +13,38 @@ function getClient({ r2 }: MeetingStorageConfig): S3Client {
   return cachedClient;
 }
 
-export async function putMeetingAudio(storage: MeetingStorageConfig, key: string, body: Uint8Array): Promise<void> {
-  await getClient(storage).send(
-    new PutObjectCommand({ Bucket: storage.bucketName, Key: key, Body: body, ContentType: 'audio/flac' }),
-  );
+export async function putMeetingAudio(
+  storage: MeetingStorageConfig,
+  key: string,
+  body: Uint8Array,
+  signal: AbortSignal,
+): Promise<void> {
+  const command = new PutObjectCommand({ Bucket: storage.bucketName, Key: key, Body: body, ContentType: 'audio/flac' });
+  await untilAborted(getClient(storage).send(command, { abortSignal: signal }), signal);
 }
 
-export async function readMeetingAudio(storage: MeetingStorageConfig, key: string): Promise<Uint8Array> {
-  const object = await getClient(storage).send(new GetObjectCommand({ Bucket: storage.bucketName, Key: key }));
+export async function readMeetingAudio(storage: MeetingStorageConfig, key: string, signal: AbortSignal): Promise<Uint8Array> {
+  const command = new GetObjectCommand({ Bucket: storage.bucketName, Key: key });
+  const object = await untilAborted(getClient(storage).send(command, { abortSignal: signal }), signal);
   if (!object.Body) {
     throw new Error(`Meeting audio chunk ${key} has no body`);
   }
-  return object.Body.transformToByteArray();
+  const body = object.Body as typeof object.Body & { destroy?: () => void };
+  signal.addEventListener('abort', () => body.destroy?.(), { once: true });
+  return untilAborted(body.transformToByteArray(), signal);
 }
 
-export async function deleteMeetingAudio(storage: MeetingStorageConfig, key: string): Promise<void> {
-  await getClient(storage).send(new DeleteObjectCommand({ Bucket: storage.bucketName, Key: key }));
+export async function deleteMeetingAudio(storage: MeetingStorageConfig, key: string, signal: AbortSignal): Promise<void> {
+  const command = new DeleteObjectCommand({ Bucket: storage.bucketName, Key: key });
+  await untilAborted(getClient(storage).send(command, { abortSignal: signal }), signal);
+}
+
+/** Settles with `work`, or rejects as soon as `signal` aborts even if `work` never settles. */
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
