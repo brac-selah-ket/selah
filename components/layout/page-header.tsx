@@ -28,7 +28,7 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "mb-6 flex flex-col gap-4",
+        "mb-6 flex flex-col gap-4 max-xl:flex-wrap",
         drawerOpen ? "sm:flex-col" : "sm:flex-row sm:items-start sm:justify-between"
       )}
     >
@@ -64,7 +64,7 @@ export function PageHeader({
         <div
           className={cn(
             "flex flex-wrap items-center gap-2",
-            drawerOpen ? "min-w-0" : "shrink-0"
+            drawerOpen ? "min-w-0" : "max-xl:w-full xl:shrink-0"
           )}
         >
           {children}

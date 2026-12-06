@@ -391,7 +391,7 @@ test('conti song drawer uses wide controlled sheet music preview instead of nest
     arrangementSource,
     /const hasDrawerPreview = mode === "conti-song" && availableSheetMusic\.length > 0/,
   );
-  assert.match(arrangementSource, /md:col-start-1 md:row-start-1/);
+  assert.match(arrangementSource, /xl:col-start-1 xl:row-start-1/);
   assert.doesNotMatch(arrangementSource, /renderSheetMusicWorkspace\(\{ mobile:/);
   assert.equal((arrangementSource.match(/\{renderSheetMusicWorkspace\(\)\}/g) ?? []).length, 1);
   assert.match(arrangementSource, /SheetMusicSelector/);
@@ -405,7 +405,7 @@ test('conti song drawer uses wide controlled sheet music preview instead of nest
   assert.match(arrangementSource, /SheetMusicPreviewPane/);
   assert.match(arrangementSource, /hasDrawerPreview/);
   assert.match(arrangementSource, /size=\{hasDrawerPreview \? "wide" : "default"\}/);
-  assert.match(arrangementSource, /md:grid-cols-\[minmax\(320px,0\.9fr\)_minmax\(360px,1fr\)\]/);
+  assert.match(arrangementSource, /xl:grid-cols-\[minmax\(320px,0\.9fr\)_minmax\(360px,1fr\)\]/);
 
   assert.match(contiSongEditorSource, /useState<SheetMusicPreviewItem \| null>\(null\)/);
   assert.match(contiSongEditorSource, /sheetMusicWorkspacePreview/);
