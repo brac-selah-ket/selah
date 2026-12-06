@@ -190,14 +190,14 @@ export function PdfEditor({ conti, existingExport }: PdfEditorProps) {
   return (
     <div className="flex flex-col gap-4">
       {/* Consolidated Toolbar */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 max-xl:flex-wrap">
         {/* Left: Song name */}
         <span className="text-base font-medium text-muted-foreground truncate min-w-0">
           {songName}
         </span>
 
         {/* Center: Image tools */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 max-xl:flex-wrap xl:shrink-0">
           {currentPage?.imageUrl && (
             <>
               <span className="text-sm tabular-nums text-muted-foreground">
@@ -276,7 +276,7 @@ export function PdfEditor({ conti, existingExport }: PdfEditorProps) {
         </div>
 
         {/* Right: Action buttons */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 max-xl:flex-wrap xl:shrink-0">
           <span className="text-muted-foreground text-sm">
             {saveStatus === "saved" && "저장됨"}
             {saveStatus === "saving" && "저장 중..."}
