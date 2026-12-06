@@ -101,7 +101,7 @@ export function Sidebar() {
   return (
     <>
       {/* Desktop: fixed sidebar */}
-      <aside className="fixed left-0 top-0 hidden h-screen w-45 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex">
+      <aside className="fixed left-0 top-0 hidden h-dvh w-45 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex">
         <SidebarContent />
       </aside>
 
