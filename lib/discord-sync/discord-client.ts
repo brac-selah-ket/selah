@@ -1,3 +1,4 @@
+import { DiscordConfigError, DiscordHttpError } from '@/lib/discord-sync/discord-errors';
 import { fetchWithTimeout } from '@/lib/http/fetch-with-timeout';
 
 const DISCORD_API_BASE = 'https://discord.com/api/v10';
@@ -120,7 +121,7 @@ function hardWrap(line: string, limit: number): string[] {
 function getBotToken(): string {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) {
-    throw new Error('DISCORD_BOT_TOKEN is not set');
+    throw new DiscordConfigError('DISCORD_BOT_TOKEN is not set');
   }
   return token;
 }
@@ -135,7 +136,7 @@ function getHeaders(): HeadersInit {
 async function parseDiscordResponse<T>(response: Response, errorPrefix: string): Promise<T> {
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(`${errorPrefix}: ${response.status} ${body}`);
+    throw new DiscordHttpError(`${errorPrefix}: ${response.status} ${body}`, response.status);
   }
   return response.json() as Promise<T>;
 }

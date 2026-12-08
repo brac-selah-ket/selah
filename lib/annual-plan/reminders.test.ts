@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { PlanReadError, parsePlanSheet, type PlanLoad } from '@/lib/annual-plan/plan';
 import {
@@ -11,10 +11,21 @@ import {
   splitList,
 } from '@/lib/annual-plan/reminders';
 import { runPlanReminders, type ReminderRunDeps } from '@/lib/annual-plan/send-reminders';
+import { DiscordHttpError } from '@/lib/discord-sync/discord-errors';
 import type {
   WorshipPrepNotificationRecord,
   WorshipPrepNotificationStateStore,
 } from '@/lib/discord-sync/worship-prep-notification-state';
+
+const fetchWithTimeout = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/http/fetch-with-timeout', () => ({ fetchWithTimeout }));
+const { FetchTimeoutError } = await vi.importActual<typeof import('@/lib/http/fetch-with-timeout')>('@/lib/http/fetch-with-timeout');
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fetchWithTimeout.mockReset();
+});
 
 const HEADER = ['id', '월', '주차', '구분', '제목', '시작일', '종료일', '날짜정밀도', '비고', '메모', '원본행', '리마인드', '발송시각(KST)'];
 
@@ -231,7 +242,7 @@ describe('runPlanReminders', () => {
 
   test('a failed send is recorded, retried next run, and given up after the max attempts', async () => {
     const memory = memoryStore();
-    const failing = deps({ send: vi.fn(async () => { throw new Error('403 Missing Access'); }) }, memory);
+    const failing = deps({ send: vi.fn(async () => { throw new DiscordHttpError('403 Missing Access', 403); }) }, memory);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const key = `${MISSION_D1.sundayDate}|${MISSION_D1.type}`;
@@ -247,6 +258,53 @@ describe('runPlanReminders', () => {
     const result = await runPlanReminders({ now: kst('2027-01-30 13:00'), dryRun: false, env: ENV, deps: { ...failing.all, send } });
     expect(send).not.toHaveBeenCalled();
     expect(result.items[0]).toMatchObject({ outcome: 'max-attempts', attempts: REMINDER_MAX_ATTEMPTS });
+  });
+
+  test('a send that timed out stays pending as unknown-send, and the next run does not send it again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('DISCORD_BOT_TOKEN', 'fake-token-for-test');
+    // The real client over a fetch that times out: the error shape the cron actually sees.
+    fetchWithTimeout.mockRejectedValue(new FetchTimeoutError('Send channel message', 10000, 1));
+    const memory = memoryStore();
+    const loadPlan = vi.fn(async (): Promise<PlanLoad> => ({ ok: true, rows: ROWS }));
+    const key = `${MISSION_D1.sundayDate}|${MISSION_D1.type}`;
+
+    const first = await runPlanReminders({ now: kst('2027-01-30 12:05'), dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+    expect(first.success).toBe(false);
+    expect(first.counts).toMatchObject({ failed: 0, unknown: 1 });
+    expect(first.items[0]).toMatchObject({ outcome: 'unknown-send', attempts: 1 });
+    expect(memory.records.get(key)?.status).toBe('pending');
+    expect(memory.writes).toEqual(['insert']);
+
+    fetchWithTimeout.mockClear();
+    const second = await runPlanReminders({ now: kst('2027-01-30 12:35'), dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+    expect(fetchWithTimeout).not.toHaveBeenCalled();
+    expect(second.items[0].outcome).toBe('pending');
+  });
+
+  test('a dropped connection is unknown-send too; a 4xx or 5xx answer is failed and retried', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('DISCORD_BOT_TOKEN', 'fake-token-for-test');
+    const loadPlan = vi.fn(async (): Promise<PlanLoad> => ({ ok: true, rows: ROWS }));
+    const key = `${MISSION_D1.sundayDate}|${MISSION_D1.type}`;
+
+    const dropped = memoryStore();
+    fetchWithTimeout.mockRejectedValueOnce(new Error('Send channel message failed: fetch failed', { cause: new TypeError('fetch failed') }));
+    const lost = await runPlanReminders({ now: kst('2027-01-30 12:05'), dryRun: false, env: ENV, deps: { loadPlan, store: dropped.store } });
+    expect(lost.items[0].outcome).toBe('unknown-send');
+    expect(dropped.records.get(key)?.status).toBe('pending');
+
+    for (const status of [403, 500]) {
+      const memory = memoryStore();
+      fetchWithTimeout.mockResolvedValueOnce(new Response('nope', { status }));
+      const first = await runPlanReminders({ now: kst('2027-01-30 12:05'), dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+      expect(first.items[0]).toMatchObject({ outcome: 'failed', attempts: 1 });
+      expect(memory.records.get(key)?.status).toBe('failed');
+
+      fetchWithTimeout.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'm2' }), { status: 200 }));
+      const retry = await runPlanReminders({ now: kst('2027-01-30 12:35'), dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+      expect(retry.items[0]).toMatchObject({ outcome: 'sent', attempts: 2, messageId: 'm2' });
+    }
   });
 
   test('a pending row is never reclaimed, however old: it may already have gone out', async () => {
