@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { extractWorshipData } from '@/lib/discord-parser';
 import { isBotTemplateMessage } from '@/lib/discord-sync/bot-template-message';
-import { PLAN_HEADER, PLAN_VALUES } from './fixtures.ts';
+import { PLAN_HEADER, PLAN_VALUES } from '@/tests/helpers/annual-plan-fixtures';
 import {
+  EMPTY_THREAD,
   PlanReadError,
   isPlanCommentMessage,
   parsePlanSheet,
@@ -15,7 +16,7 @@ import {
 } from './plan.ts';
 
 const plan: PlanLoad = { ok: true, rows: parsePlanSheet(PLAN_VALUES) };
-const noHuman = { scripture: false, title: false };
+const noHuman = EMPTY_THREAD;
 
 function assertParserIgnores(comment: string) {
   assert.equal(extractWorshipData(comment), undefined, comment);
@@ -128,9 +129,9 @@ test('special services and month-long activities show in their start week only',
 });
 
 test('keys a person already typed are left out of the template', () => {
-  assert.equal(renderPlanPrefill('2027-01-03', plan, { scripture: true, title: false }).template, '제목: 예수, 그리스도 하나님의 아들');
-  assert.equal(renderPlanPrefill('2027-01-03', plan, { scripture: false, title: true }).template, '말씀: 마 16:13-19');
-  assert.equal(renderPlanPrefill('2027-01-03', plan, { scripture: true, title: true }).template, null);
+  assert.equal(renderPlanPrefill('2027-01-03', plan, { ...noHuman, human: { scripture: true, title: false } }).template, '제목: 예수, 그리스도 하나님의 아들');
+  assert.equal(renderPlanPrefill('2027-01-03', plan, { ...noHuman, human: { scripture: false, title: true } }).template, '말씀: 마 16:13-19');
+  assert.equal(renderPlanPrefill('2027-01-03', plan, { ...noHuman, human: { scripture: true, title: true } }).template, null);
 });
 
 test('an unreadable plan renders only a ⚠️ comment', () => {
@@ -146,4 +147,36 @@ test('an unreadable plan renders only a ⚠️ comment', () => {
   assertParserIgnores(preview.comment);
   // Not the create-thread warning, which is a different message.
   assert.equal(isPlanCommentMessage('⚠️ 스레드는 생성했지만 일부 단계가 실패했습니다.'), false);
+});
+
+test('two worship rows in one week are flagged, and the first one is used', () => {
+  const values = structuredClone(PLAN_VALUES);
+  const extra = [...values[1]];
+  extra[values[0].indexOf('id')] = 'w-0103-dup';
+  extra[values[0].indexOf('제목')] = '요 1:1\n“태초에”';
+  extra[values[0].indexOf('월')] = '1월';
+  extra[values[0].indexOf('주차')] = '1주';
+  extra[values[0].indexOf('구분')] = '예배';
+  values.push(extra);
+  const preview = renderPlanPrefill('2027-01-03', { ok: true, rows: parsePlanSheet(values) }, noHuman);
+  assert.equal(preview.template, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
+  assert.match(preview.comment, /- 이번 주 예배 행이 2개예요\. 첫 행\(w-0103\)만 썼어요: w-0103, w-0103-dup/);
+});
+
+test('a thread too long to read whole gets no template, only a ❓ note', () => {
+  const preview = renderPlanPrefill('2027-01-03', plan, { ...noHuman, historyTruncated: true });
+  assert.equal(preview.template, null);
+  assert.match(preview.comment, /메시지가 많아\(100개 이상\) 말씀\/제목 템플릿은 생략했어요/);
+  assertParserIgnores(preview.comment);
+});
+
+test('when the plan drops the sermon, an earlier bot template is kept and that is said', () => {
+  const easter = renderPlanPrefill('2027-03-28', plan, { ...noHuman, hasTemplate: true });
+  assert.equal(easter.template, null);
+  assert.ok(easter.comment.startsWith('❓ 연간계획'));
+  assert.match(easter.comment, /기존 말씀\/제목 템플릿은 그대로 뒀어요/);
+
+  // A template kept only because people typed both keys is not worth asking about.
+  const humanBoth = renderPlanPrefill('2027-01-03', plan, { human: { scripture: true, title: true }, hasTemplate: true, historyTruncated: false });
+  assert.doesNotMatch(humanBoth.comment, /기존 말씀\/제목 템플릿/);
 });

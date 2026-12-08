@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test, vi } from 'vitest';
-import { createFakeDiscord } from './fake-discord.ts';
+import { createFakeDiscord } from '@/tests/helpers/annual-plan-fake-discord';
 
 const discord = vi.hoisted(() => ({ current: null as ReturnType<typeof createFakeDiscord> | null }));
 const readSpreadsheetValues = vi.hoisted(() => vi.fn());
@@ -11,6 +11,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => {
     (...args: unknown[]) =>
       (discord.current![name] as (...a: unknown[]) => unknown)(...args);
   return {
+    THREAD_MESSAGE_PAGE_SIZE: 100,
     getThreadMessages: call('getThreadMessages'),
     sendChannelMessage: call('sendChannelMessage'),
     editThreadMessage: call('editThreadMessage'),
@@ -22,7 +23,7 @@ vi.mock('@/lib/discord-sync/google-sheets', () => ({ readSpreadsheetValues }));
 discord.current = createFakeDiscord();
 const fake = discord.current;
 
-const { PLAN_VALUES } = await import('./fixtures.ts');
+const { PLAN_VALUES } = await import('@/tests/helpers/annual-plan-fixtures');
 const { prefillAnnualPlan } = await import('./prefill.ts');
 const { loadAnnualPlan } = await import('./sheet.ts');
 
@@ -79,7 +80,12 @@ test('an edited template that was already parsed is handed back to parse-comment
 
   const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   assert.equal(result.reparse, true);
-  assert.deepEqual(fake.calls.at(-2), { op: 'unreact', channelId: THREAD, messageId: first.template.messageId, emoji: '✅' });
+  // Reactions first, edit second.
+  assert.deepEqual(
+    fake.calls.slice(-3).map((call) => call.op),
+    ['unreact', 'edit', 'edit'],
+  );
+  assert.deepEqual(fake.calls.at(-3), { op: 'unreact', channelId: THREAD, messageId: first.template.messageId, emoji: '✅' });
   assert.deepEqual(fake.botMessages(THREAD)[0].reactions, []);
 });
 
@@ -128,4 +134,67 @@ test('a sheet outage does not wipe a comment an earlier run filled in', async ()
   assert.equal(result.comment.result, 'skipped');
   assert.equal(result.preview.planError, 'read-failed');
   assert.deepEqual(fake.botMessages(THREAD).map((message) => message.content), before);
+});
+
+function changedTitle(title: string) {
+  const changed = structuredClone(PLAN_VALUES);
+  const worshipRow = changed.findIndex((row) => row.includes('w-0103'));
+  changed[worshipRow][changed[0].indexOf('제목')] = title;
+  return changed;
+}
+
+test('a failed reaction removal leaves the old template, and the next run converges', async () => {
+  const first = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  await fake.addMessageReaction(THREAD, first.template.messageId!, '✅');
+  readSpreadsheetValues.mockResolvedValue(changedTitle('마 16:13-20\n“예수는 그리스도”'));
+
+  const unreact = vi.spyOn(fake, 'removeOwnMessageReaction').mockRejectedValueOnce(new Error('429'));
+  await assert.rejects(prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV)));
+  // Nothing half-done: old text, old ✅, so the difference is still visible.
+  assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
+  assert.equal(fake.botMessages(THREAD)[0].reactions?.[0]?.emoji?.name, '✅');
+
+  const retry = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.equal(retry.template.result, 'edited');
+  assert.equal(retry.reparse, true);
+  assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-20\n제목: 예수는 그리스도');
+  assert.deepEqual(fake.botMessages(THREAD)[0].reactions, []);
+  unreact.mockRestore();
+});
+
+test('a template that only lost a key keeps its ✅ and is not re-parsed', async () => {
+  const first = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  await fake.addMessageReaction(THREAD, first.template.messageId!, '✅');
+  fake.human(THREAD, '제목: 사람이 정한 제목');
+
+  const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.equal(result.template.result, 'edited');
+  assert.equal(result.reparse, false);
+  assert.equal(result.sheetPending, false);
+  assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-19');
+  assert.equal(fake.botMessages(THREAD)[0].reactions?.[0]?.emoji?.name, '✅');
+  assert.equal(fake.calls.some((call) => call.op === 'unreact'), false);
+});
+
+test('a thread with a full page of messages gets no template, so nothing out of sight is duplicated or overridden', async () => {
+  for (let index = 0; index < 100; index += 1) fake.human(THREAD, `잡담 ${index}`);
+
+  const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.equal(result.template.result, 'skipped');
+  assert.equal(result.comment.result, 'sent');
+  assert.equal(fake.botMessages(THREAD).length, 1);
+  assert.match(fake.botMessages(THREAD)[0].content, /^❓ 연간계획[\s\S]*메시지가 많아\(100개 이상\) 말씀\/제목 템플릿은 생략했어요/);
+});
+
+test('with DISCORD_APPLICATION_ID set, another bot\'s 말씀/제목 message is never edited', async () => {
+  vi.stubEnv('DISCORD_APPLICATION_ID', 'bot');
+  try {
+    fake.otherBot(THREAD, '제목: 다른 봇이 쓴 줄');
+    const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+    assert.equal(result.template.result, 'sent');
+    assert.equal(fake.calls.some((call) => call.op === 'edit'), false);
+    assert.equal(fake.messages.get(THREAD)![0].content, '제목: 다른 봇이 쓴 줄');
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

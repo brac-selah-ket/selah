@@ -52,6 +52,24 @@ export interface HumanKeys {
   title: boolean;
 }
 
+/** What the thread already holds, as far as prefill could read it. */
+export interface ThreadContext {
+  human: HumanKeys;
+  /** A bot `말씀:/제목:` template is already in the thread. */
+  hasTemplate: boolean;
+  /**
+   * The thread has more messages than one read returns, so a person's
+   * `말씀:/제목:` or the bot's own template may be out of sight.
+   */
+  historyTruncated: boolean;
+}
+
+export const EMPTY_THREAD: ThreadContext = {
+  human: { scripture: false, title: false },
+  hasTemplate: false,
+  historyTruncated: false,
+};
+
 export interface PrefillPreview {
   sundayDate: string;
   /** `말씀:`/`제목:` message, or null when there is nothing the bot should fill. */
@@ -305,7 +323,7 @@ export function buildPlanWarning(sundayIso: string, error: PlanReadError): strin
  * Renders both slots for one Sunday. Every comment line starts with a label or
  * `- `, never `말씀:`/`제목:`/`찬양:`, so parse-comments can never read it.
  */
-export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, human: HumanKeys): PrefillPreview {
+export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: ThreadContext = EMPTY_THREAD): PrefillPreview {
   if (!plan.ok) {
     return {
       sundayDate: sundayIso,
@@ -324,8 +342,13 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, human: Huma
   const worshipRows = selectWorshipRows(plan.rows, sundayIso);
   worshipRows.forEach((row) => matched.add(row.id));
   const worship = worshipRows[0] ?? null;
+  if (worshipRows.length > 1) {
+    checks.push(`이번 주 예배 행이 ${worshipRows.length}개예요. 첫 행(${worship!.id})만 썼어요: ${worshipRows.map((row) => row.id).join(', ')}`);
+  }
 
   let template: string | null = null;
+  // Whether the plan itself has a sermon for this week, before people's keys are taken out.
+  let planHasSermon = false;
   if (!worship) {
     checks.push('이번 주 예배 행이 연간계획에 없어요.');
   } else if (PRIVATE_INFO.test(worship.title)) {
@@ -334,7 +357,8 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, human: Huma
     const parsed = parseSermonTitle(worship.title);
     // `특별예배 1\n(청년헌신예배)` has two lines but no sermon in it.
     const sermon = parsed.scripture || specialLabels(worship.title).length === 0 ? parsed : { scripture: null, title: null };
-    template = buildPlanTemplate(sermon, human);
+    planHasSermon = Boolean(sermon.scripture || sermon.title);
+    template = buildPlanTemplate(sermon, thread.human);
     if (!sermon.scripture && !sermon.title) {
       checks.push(`말씀/제목을 뽑지 못했어요 (원문: ${oneLine(worship.title)})`);
     } else if (!sermon.scripture) {
@@ -342,6 +366,14 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, human: Huma
     } else if (!sermon.title) {
       checks.push(`설교 제목을 찾지 못했어요 (원문: ${oneLine(worship.title)})`);
     }
+  }
+
+  if (thread.historyTruncated && template) {
+    // Out of sight could be a person's 말씀/제목 or the bot's own template; posting would override or duplicate them.
+    template = null;
+    checks.push('스레드 메시지가 많아(100개 이상) 말씀/제목 템플릿은 생략했어요. 직접 확인해 주세요.');
+  } else if (!planHasSermon && thread.hasTemplate) {
+    checks.push('연간계획에 이번 주 말씀/제목이 없지만, 기존 말씀/제목 템플릿은 그대로 뒀어요. 필요하면 직접 고쳐 주세요.');
   }
 
   const activitiesIn = (week: PlanWeek) =>

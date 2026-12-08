@@ -40,14 +40,30 @@ async function resolveThread(
   return { id, name: channel.name ?? null, parentId: channel.parent_id ?? null };
 }
 
-export function describePrefillResult(result: PrefillResult): string {
+function kstToday(now: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/**
+ * parse-comments reads one thread: the nearest Sunday from today on, or the
+ * latest past one only when no such thread is open. So a template written into
+ * a past week's thread normally never reaches the sheet, and the reply says so.
+ */
+export function describePrefillResult(result: PrefillResult, now = new Date()): string {
   const { preview } = result;
   const lines = [
     `연간계획 반영 (${preview.sundayDate} 주일)`,
     `- 템플릿: ${result.template.result}`,
     `- 코멘트: ${result.comment.result}`,
   ];
-  if (result.reparse) lines.push('- 템플릿이 바뀌어서 주보 시트에는 몇 분 안에 다시 반영돼요.');
+  const templateWritten = result.template.result !== 'skipped';
+  if (templateWritten && preview.sundayDate < kstToday(now)) {
+    lines.push('- 지난 주일 스레드예요. 다가오는 주일 스레드가 열려 있으면 이 템플릿은 주보 시트에 자동 반영되지 않아요. 필요하면 시트를 직접 고쳐 주세요.');
+  } else if (result.sheetPending) {
+    lines.push('- 주보 시트에는 다음 댓글 반영(2분 간격) 때 들어가요.');
+  } else if (result.template.result === 'edited') {
+    lines.push('- 말씀/제목 값은 그대로라 주보 시트는 다시 쓰지 않았어요.');
+  }
   if (preview.planError) lines.push(`- 연간계획을 읽지 못했어요. ${describePlanError(preview.planError)}`);
   if (preview.matchedRowIds.length > 0) lines.push(`- 매칭된 행: ${preview.matchedRowIds.join(', ')}`);
   return lines.join('\n');

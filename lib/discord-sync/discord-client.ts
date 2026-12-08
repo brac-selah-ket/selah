@@ -262,9 +262,12 @@ export async function archiveThread(threadId: string): Promise<void> {
   }
 }
 
+/** Discord's maximum page size; getThreadMessages returns at most this many, newest first. */
+export const THREAD_MESSAGE_PAGE_SIZE = 100;
+
 export async function getThreadMessages(threadId: string): Promise<DiscordMessage[]> {
   const response = await fetchWithTimeout(
-    `${DISCORD_API_BASE}/channels/${threadId}/messages?limit=100`,
+    `${DISCORD_API_BASE}/channels/${threadId}/messages?limit=${THREAD_MESSAGE_PAGE_SIZE}`,
     { method: 'GET', headers: getHeaders() },
     { timeoutMs: DISCORD_READ_TIMEOUT_MS, retries: 1, label: 'Fetch thread messages' },
   );

@@ -7,6 +7,8 @@ export interface FakeDiscord {
   messages: Map<string, DiscordMessage[]>;
   calls: Array<{ op: string; channelId: string; messageId?: string; content?: string; emoji?: string }>;
   human(threadId: string, content: string): void;
+  /** A message from some other bot in the server, not selah. */
+  otherBot(threadId: string, content: string): void;
   botMessages(threadId: string): DiscordMessage[];
   getThreadMessages(threadId: string): Promise<DiscordMessage[]>;
   sendChannelMessage(channelId: string, content: string): Promise<{ id: string }>;
@@ -25,8 +27,12 @@ export function createFakeDiscord(): FakeDiscord {
     human(threadId, content) {
       push(threadId, content, false);
     },
+    otherBot(threadId, content) {
+      const message = push(threadId, content, true);
+      message.author = { id: 'other-bot', username: 'other', bot: true };
+    },
     botMessages(threadId) {
-      return list(threadId).filter((message) => message.author.bot);
+      return list(threadId).filter((message) => message.author.bot && message.author.id === 'bot');
     },
     async getThreadMessages(threadId) {
       // Discord returns newest first.

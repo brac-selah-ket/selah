@@ -23,3 +23,23 @@ export function isPlanTemplateMessage(content: string): boolean {
 export function isBotTemplateMessage(content: string): boolean {
   return isPraiseTemplateMessage(content) || isPlanTemplateMessage(content);
 }
+
+export interface MessageAuthorLike {
+  id: string;
+  bot?: boolean;
+}
+
+/**
+ * Whether a message was written by selah's own bot. A bot user's id is its
+ * application id, so with DISCORD_APPLICATION_ID set another bot's `말씀:` or
+ * `찬양:` line is never read into the sheet or edited. Without it, any bot counts,
+ * as before.
+ */
+export function isOwnBotAuthor(
+  author: MessageAuthorLike,
+  env: Partial<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (!author.bot) return false;
+  const ownId = env.DISCORD_APPLICATION_ID?.trim();
+  return ownId ? author.id === ownId : true;
+}

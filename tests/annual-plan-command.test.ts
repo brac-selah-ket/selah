@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { createFakeDiscord } from '@/lib/annual-plan/fake-discord';
-import { PLAN_VALUES } from '@/lib/annual-plan/fixtures';
+import { createFakeDiscord } from '@/tests/helpers/annual-plan-fake-discord';
+import { PLAN_VALUES } from '@/tests/helpers/annual-plan-fixtures';
 
 const state = vi.hoisted(() => ({
   fake: null as ReturnType<typeof createFakeDiscord> | null,
@@ -20,6 +20,7 @@ vi.mock('@/lib/discord-sync/google-sheets', () => ({
   readSpreadsheetValues: state.readSpreadsheetValues,
 }));
 vi.mock('@/lib/discord-sync/discord-client', () => ({
+  THREAD_MESSAGE_PAGE_SIZE: 100,
   getChannel: state.getChannel,
   addMessageReaction: vi.fn(),
   editInteractionResponse: state.editReply,
@@ -32,6 +33,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
 state.fake = createFakeDiscord();
 const fake = state.fake;
 const { POST } = await import('@/app/api/discord/interactions/route');
+const { describePrefillResult } = await import('@/lib/annual-plan/command');
 
 function command(channel: Record<string, string>) {
   return new NextRequest('http://localhost/api/discord/interactions', {
@@ -102,4 +104,23 @@ test('the thread name is looked up when Discord does not send it', async () => {
   state.getChannel.mockResolvedValue({ id: 'thread-0103', name: '270103 예배 준비', parent_id: 'forum' });
   const reply = await (await POST(command({ id: 'thread-0103' }))).json();
   expect(reply).toEqual({ type: 5, data: { flags: 64 } });
+});
+
+function resultFor(sundayDate: string, template: 'sent' | 'edited' | 'skipped', sheetPending: boolean) {
+  return {
+    template: { result: template, messageId: 'm1' },
+    comment: { result: 'skipped' as const, messageId: 'm2' },
+    reparse: false,
+    sheetPending,
+    preview: { sundayDate, template: null, comment: '', matchedRowIds: [], planError: null },
+  };
+}
+
+test('the reply says plainly when a template will not reach the sheet', () => {
+  const now = new Date('2027-01-05T03:00:00Z'); // Tuesday in KST
+
+  expect(describePrefillResult(resultFor('2027-01-03', 'edited', true), now)).toMatch(/지난 주일 스레드예요\. 다가오는 주일 스레드가 열려 있으면 이 템플릿은 주보 시트에 자동 반영되지 않아요/);
+  expect(describePrefillResult(resultFor('2027-01-10', 'sent', true), now)).toMatch(/다음 댓글 반영\(2분 간격\) 때 들어가요/);
+  expect(describePrefillResult(resultFor('2027-01-10', 'edited', false), now)).toMatch(/값은 그대로라 주보 시트는 다시 쓰지 않았어요/);
+  expect(describePrefillResult(resultFor('2027-01-03', 'skipped', false), now)).not.toMatch(/지난 주일/);
 });

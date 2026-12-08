@@ -5,6 +5,8 @@
 //     node scripts/plan-prefill-smoke.mjs --channel <test channel id> --sunday 2027-01-03 [--cleanup]
 //
 // (GOOGLE_SERVICE_ACCOUNT_EMAIL + GOOGLE_PRIVATE_KEY work instead of the JSON.)
+// It refuses the worship forum, its threads and any `YYMMDD 예배 준비` channel
+// (set DISCORD_CHANNEL_ID so the forum check applies too).
 // It never writes to a sheet and never pings anyone: every send and edit carries
 // allowed_mentions { parse: [] }. Output is limited to message ids and results;
 // no env value is printed. Needs Node 22.18+ (runs the app's TypeScript directly).
@@ -68,7 +70,8 @@ if (missing.length > 0) usage(`환경 변수가 없어요: ${missing.join(', ')}
 
 const { loadAnnualPlan } = await import('../lib/annual-plan/sheet.ts');
 const { prefillAnnualPlan } = await import('../lib/annual-plan/prefill.ts');
-const { deleteChannelMessage } = await import('../lib/discord-sync/discord-client.ts');
+const { deleteChannelMessage, getChannel } = await import('../lib/discord-sync/discord-client.ts');
+const { smokeTargetRejection } = await import('../lib/annual-plan/smoke-guard.ts');
 
 /** Discord errors carry the response body; print only the HTTP status. */
 function describeFailure(error) {
@@ -87,6 +90,20 @@ const channel = values.channel;
 const sunday = values.sunday;
 let exitCode = 0;
 const posted = new Set();
+
+// One channel read before anything is sent: a real worship thread would have its
+// template read into the DB sheet by parse-comments, which --cleanup cannot undo.
+try {
+  const target = await getChannel(channel);
+  const rejection = smokeTargetRejection(target, process.env.DISCORD_CHANNEL_ID);
+  if (rejection) {
+    console.error(`이 채널에는 보내지 않아요: ${rejection} 테스트 전용 채널을 지정해 주세요.`);
+    process.exit(1);
+  }
+} catch (error) {
+  console.error(`채널 확인 실패: ${describeFailure(error)}`);
+  process.exit(1);
+}
 
 try {
   const plan = await loadAnnualPlan();

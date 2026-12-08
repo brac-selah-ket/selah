@@ -64,3 +64,26 @@ test('parse-comments reads the plan template, ignores the plan comment, and lets
   expect(state.updates).toEqual([{ scripture: '마 16:13~19', title: '사람이 정한 제목' }]);
   expect(state.reactions.map((reaction) => reaction.messageId).sort()).toEqual(['person', 'template']);
 });
+
+test('a person\'s 찬양 in the same batch beats the conti praise template', async () => {
+  state.messages = [
+    message('person-songs', '찬양: 사람곡1 - 사람곡2', false),
+    message('praise', '찬양: 콘티곡1 - 콘티곡2', true),
+  ];
+
+  await GET(new NextRequest('http://localhost/api/cron/discord/parse-comments'));
+
+  expect(state.updates).toEqual([{ songs: ['사람곡1', '사람곡2'] }]);
+});
+
+test('with DISCORD_APPLICATION_ID set, another bot\'s 말씀/제목 lines are not read', async () => {
+  vi.stubEnv('DISCORD_APPLICATION_ID', 'bot');
+  const other = message('other', '제목: 다른 봇 회의요약 조각', true);
+  other.author = { id: 'other-bot', username: 'other', bot: true };
+  state.messages = [other, message('template', '말씀: 마 16:13-19', true)];
+
+  await GET(new NextRequest('http://localhost/api/cron/discord/parse-comments'));
+
+  expect(state.updates).toEqual([{ scripture: '마 16:13~19' }]);
+  expect(state.reactions.map((reaction) => reaction.messageId)).toEqual(['template']);
+});

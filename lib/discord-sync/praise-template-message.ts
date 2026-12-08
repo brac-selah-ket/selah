@@ -1,4 +1,4 @@
-import { isPraiseTemplateMessage } from '@/lib/discord-sync/bot-template-message';
+import { isOwnBotAuthor, isPraiseTemplateMessage } from '@/lib/discord-sync/bot-template-message';
 import { editThreadMessage, getThreadMessages, sendThreadMessage } from '@/lib/discord-sync/discord-client';
 import { toSheetDateFromYYMMDD } from '@/lib/discord-sync/cron-state';
 import { findRowByDate, updateContiSongsInSheet } from '@/lib/discord-sync/google-sheets';
@@ -53,7 +53,7 @@ export async function postContiPraiseTemplate(contiId: string): Promise<'sent' |
 
   const messages = await getThreadMessages(thread.id);
   const existing = messages.find(
-    (message) => message.author.bot && isPraiseTemplateMessage(message.content),
+    (message) => isOwnBotAuthor(message.author) && isPraiseTemplateMessage(message.content),
   );
 
   let result: 'sent' | 'edited';
@@ -101,7 +101,7 @@ export async function getContiPraiseThreadStatus(contiId: string): Promise<Conti
 
     const messages = await getThreadMessages(thread.id);
     const existing = messages.find(
-      (message) => message.author.bot && isPraiseTemplateMessage(message.content),
+      (message) => isOwnBotAuthor(message.author) && isPraiseTemplateMessage(message.content),
     );
 
     return {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { createFakeDiscord } from '@/lib/annual-plan/fake-discord';
-import { PLAN_VALUES } from '@/lib/annual-plan/fixtures';
+import { createFakeDiscord } from '@/tests/helpers/annual-plan-fake-discord';
+import { PLAN_VALUES } from '@/tests/helpers/annual-plan-fixtures';
 
 const state = vi.hoisted(() => ({
   fake: null as ReturnType<typeof createFakeDiscord> | null,
@@ -19,6 +19,7 @@ vi.mock('@/lib/discord-sync/google-sheets', () => ({
   readRoleOptionsWithFallback: state.readRoleOptionsWithFallback,
 }));
 vi.mock('@/lib/discord-sync/discord-client', () => ({
+  THREAD_MESSAGE_PAGE_SIZE: 100,
   getChannel: vi.fn(),
   getActiveForumThreads: async () => state.activeThreads,
   createForumThread: state.createForumThread,
@@ -131,4 +132,18 @@ test('dry run previews the prefill without sending anything', async () => {
   });
   expect(body.data.prefillPreview.comment).toMatch(/^❓ 연간계획/);
   expect(body.data.prefillPreview.matchedRowIds).toContain('w-0103');
+});
+
+test('dry run reports a failed thread read in the preview instead of failing', async () => {
+  state.activeThreads = [{ id: 'manual', name: '270103 예배 준비', parent_id: 'forum' }];
+  const read = vi.spyOn(fake, 'getThreadMessages').mockRejectedValueOnce(new Error('discord 503'));
+
+  const response = await GET(cron('?dryRun=true'));
+  const body = await response.json();
+
+  expect(response.status).toBe(200);
+  expect(body.data.prefillPreview.threadMessagesError).toMatch(/Thread messages unavailable: discord 503/);
+  expect(body.data.prefillPreview.template).toBe('말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
+  expect(fake.calls).toEqual([]);
+  read.mockRestore();
 });

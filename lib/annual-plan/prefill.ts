@@ -1,7 +1,8 @@
 import { extractWorshipData } from '@/lib/discord-parser';
-import { isPlanTemplateMessage } from '@/lib/discord-sync/bot-template-message';
+import { isOwnBotAuthor, isPlanTemplateMessage } from '@/lib/discord-sync/bot-template-message';
 import { PROCESSED_REACTIONS } from '@/lib/discord-sync/cron-state';
 import {
+  THREAD_MESSAGE_PAGE_SIZE,
   editThreadMessage,
   getThreadMessages,
   removeOwnMessageReaction,
@@ -10,11 +11,13 @@ import {
 } from '@/lib/discord-sync/discord-client';
 import { loadAnnualPlan } from '@/lib/annual-plan/sheet';
 import {
+  EMPTY_THREAD,
   isPlanCommentMessage,
   renderPlanPrefill,
   type HumanKeys,
   type PlanLoad,
   type PrefillPreview,
+  type ThreadContext,
 } from '@/lib/annual-plan/plan';
 
 export type SlotResult = 'sent' | 'edited' | 'skipped';
@@ -27,8 +30,10 @@ export interface SlotOutcome {
 export interface PrefillResult {
   template: SlotOutcome;
   comment: SlotOutcome;
-  /** True when an already-parsed template was edited and handed back to parse-comments. */
+  /** True when an already-parsed template got new values and was handed back to parse-comments. */
   reparse: boolean;
+  /** The template now carries 말씀/제목 values parse-comments has not written yet. */
+  sheetPending: boolean;
   preview: PrefillPreview;
 }
 
@@ -44,8 +49,22 @@ export function findHumanKeys(messages: readonly DiscordMessage[]): HumanKeys {
   return keys;
 }
 
-function findBotMessage(messages: readonly DiscordMessage[], matches: (content: string) => boolean): DiscordMessage | null {
-  return messages.find((message) => message.author.bot && matches(message.content)) ?? null;
+function findOwnBotMessage(messages: readonly DiscordMessage[], matches: (content: string) => boolean): DiscordMessage | null {
+  return messages.find((message) => isOwnBotAuthor(message.author) && matches(message.content)) ?? null;
+}
+
+export function readThreadContext(messages: readonly DiscordMessage[] | null): ThreadContext {
+  if (!messages) return EMPTY_THREAD;
+  return {
+    human: findHumanKeys(messages),
+    hasTemplate: findOwnBotMessage(messages, isPlanTemplateMessage) !== null,
+    historyTruncated: messages.length >= THREAD_MESSAGE_PAGE_SIZE,
+  };
+}
+
+/** Renders what prefill would post, without writing anything. `messages` is null for a thread that does not exist yet. */
+export function previewPrefill(sundayIso: string, plan: PlanLoad, messages: readonly DiscordMessage[] | null): PrefillPreview {
+  return renderPlanPrefill(sundayIso, plan, readThreadContext(messages));
 }
 
 async function upsertSlot(threadId: string, existing: DiscordMessage | null, content: string): Promise<SlotOutcome> {
@@ -60,27 +79,61 @@ async function upsertSlot(threadId: string, existing: DiscordMessage | null, con
   return { result: 'edited', messageId: existing.id };
 }
 
-/**
- * parse-comments skips any message carrying the bot's own ✅/☑️, so an edited
- * template would never reach the DB sheet. Dropping those reactions hands it
- * back to parse-comments, which stays the one writer of the sheet. The template
- * never holds a key a person typed, so the re-parse cannot overwrite them.
- */
-async function releaseForReparse(threadId: string, message: DiscordMessage): Promise<boolean> {
-  const own = (message.reactions ?? []).filter(
-    (reaction) =>
-      reaction.me === true &&
-      PROCESSED_REACTIONS.includes(reaction.emoji?.name as (typeof PROCESSED_REACTIONS)[number]),
-  );
-  for (const reaction of own) {
-    await removeOwnMessageReaction(threadId, message.id, reaction.emoji?.name as string);
-  }
-  return own.length > 0;
+function ownProcessedReactions(message: DiscordMessage): string[] {
+  return (message.reactions ?? [])
+    .filter(
+      (reaction) =>
+        reaction.me === true &&
+        PROCESSED_REACTIONS.includes(reaction.emoji?.name as (typeof PROCESSED_REACTIONS)[number]),
+    )
+    .map((reaction) => reaction.emoji?.name as string);
 }
 
-/** Renders what prefill would post, without writing anything. `messages` is null for a thread that does not exist yet. */
-export function previewPrefill(sundayIso: string, plan: PlanLoad, messages: readonly DiscordMessage[] | null): PrefillPreview {
-  return renderPlanPrefill(sundayIso, plan, findHumanKeys(messages ?? []));
+/**
+ * True when a key the new template still carries gets a different value. A
+ * template that only lost a key (a person typed it) re-parses to the same
+ * values, so it is not worth re-parsing over a value fixed in the sheet by hand.
+ */
+export function templateValuesChanged(previous: string, next: string): boolean {
+  const before = extractWorshipData(previous) ?? {};
+  const after = extractWorshipData(next) ?? {};
+  return (
+    (after.scripture !== undefined && after.scripture !== before.scripture) ||
+    (after.title !== undefined && after.title !== before.title)
+  );
+}
+
+/**
+ * parse-comments skips any message carrying the bot's own ✅/☑️, so a template
+ * with new values would never reach the DB sheet. Dropping those reactions
+ * hands it back to parse-comments, which stays the one writer of the sheet.
+ *
+ * The reactions go first, the edit second. If removing them fails, the
+ * template keeps its old text, so the next run sees the difference and tries
+ * again. The other order left new text under an old ✅ that no rerun touched.
+ */
+async function upsertTemplate(
+  threadId: string,
+  existing: DiscordMessage | null,
+  content: string,
+): Promise<{ outcome: SlotOutcome; reparse: boolean; sheetPending: boolean }> {
+  if (!existing) {
+    return { outcome: await upsertSlot(threadId, existing, content), reparse: false, sheetPending: true };
+  }
+  if (existing.content.trim() === content.trim()) {
+    return { outcome: await upsertSlot(threadId, existing, content), reparse: false, sheetPending: false };
+  }
+
+  const valuesChanged = templateValuesChanged(existing.content, content);
+  const reactions = valuesChanged ? ownProcessedReactions(existing) : [];
+  for (const emoji of reactions) {
+    await removeOwnMessageReaction(threadId, existing.id, emoji);
+  }
+  return {
+    outcome: await upsertSlot(threadId, existing, content),
+    reparse: reactions.length > 0,
+    sheetPending: valuesChanged,
+  };
 }
 
 /**
@@ -96,22 +149,20 @@ export async function prefillAnnualPlan(
   const [loaded, messages] = await Promise.all([plan ?? loadAnnualPlan(), getThreadMessages(threadId)]);
   const preview = previewPrefill(sundayIso, loaded, messages);
 
-  const existingTemplate = findBotMessage(messages, isPlanTemplateMessage);
+  const existingTemplate = findOwnBotMessage(messages, isPlanTemplateMessage);
   let template: SlotOutcome = { result: 'skipped', messageId: existingTemplate?.id ?? null };
   let reparse = false;
+  let sheetPending = false;
   if (preview.template) {
-    template = await upsertSlot(threadId, existingTemplate, preview.template);
-    if (template.result === 'edited' && existingTemplate) {
-      reparse = await releaseForReparse(threadId, existingTemplate);
-    }
+    ({ outcome: template, reparse, sheetPending } = await upsertTemplate(threadId, existingTemplate, preview.template));
   }
 
-  const existingComment = findBotMessage(messages, isPlanCommentMessage);
+  const existingComment = findOwnBotMessage(messages, isPlanCommentMessage);
   // A sheet outage should not wipe a comment an earlier run filled in correctly.
   const keepEarlierComment = !loaded.ok && existingComment !== null && !existingComment.content.startsWith('⚠️');
   const comment = keepEarlierComment
     ? { result: 'skipped' as const, messageId: existingComment.id }
     : await upsertSlot(threadId, existingComment, preview.comment);
 
-  return { template, comment, reparse, preview };
+  return { template, comment, reparse, sheetPending, preview };
 }

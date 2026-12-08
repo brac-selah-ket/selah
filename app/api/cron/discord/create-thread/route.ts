@@ -194,8 +194,17 @@ export async function GET(request: NextRequest) {
       // including the Sheets call that a dry run used to skip entirely.
       const { options, error: roleOptionsError } = await readRoleOptions();
       const plan = await loadAnnualPlan();
-      const threadMessages = existingThread ? await getThreadMessages(existingThread.id) : null;
-      const prefillPreview = previewPrefill(sundayIso, plan, threadMessages);
+      // A dry run reports a Discord read failure in the preview instead of failing outright.
+      let threadMessagesError: string | null = null;
+      let threadMessages = null;
+      if (existingThread) {
+        try {
+          threadMessages = await getThreadMessages(existingThread.id);
+        } catch (error) {
+          threadMessagesError = `Thread messages unavailable: ${toMessage(error)}`;
+        }
+      }
+      const prefillPreview = { ...previewPrefill(sundayIso, plan, threadMessages), threadMessagesError };
 
       return NextResponse.json({
         success: true,
