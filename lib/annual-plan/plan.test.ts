@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { test } from 'vitest';
+import { extractWorshipData } from '@/lib/discord-parser';
+import { isBotTemplateMessage } from '@/lib/discord-sync/bot-template-message';
+import { PLAN_HEADER, PLAN_VALUES } from './fixtures.ts';
+import {
+  PlanReadError,
+  isPlanCommentMessage,
+  parsePlanSheet,
+  parseSermonTitle,
+  parseSheetDate,
+  renderPlanPrefill,
+  weekKeyFor,
+  type PlanLoad,
+} from './plan.ts';
+
+const plan: PlanLoad = { ok: true, rows: parsePlanSheet(PLAN_VALUES) };
+const noHuman = { scripture: false, title: false };
+
+function assertParserIgnores(comment: string) {
+  assert.equal(extractWorshipData(comment), undefined, comment);
+  assert.equal(isBotTemplateMessage(comment), false);
+  assert.equal(isPlanCommentMessage(comment), true);
+}
+
+test('matches a Sunday to the sheet 월/주차', () => {
+  assert.deepEqual(weekKeyFor('2027-01-03'), { month: 1, week: 1 });
+  assert.deepEqual(weekKeyFor('2027-01-31'), { month: 1, week: 5 });
+  assert.deepEqual(weekKeyFor('2027-03-28'), { month: 3, week: 4 });
+  assert.deepEqual(weekKeyFor('2027-03-07'), { month: 3, week: 1 });
+});
+
+test('reads display dates and serial dates', () => {
+  assert.equal(parseSheetDate('2027-01-03'), '2027-01-03');
+  assert.equal(parseSheetDate('46390'), '2027-01-03');
+  assert.equal(parseSheetDate(''), null);
+  assert.equal(parseSheetDate('2027-02-30'), null);
+  assert.equal(parseSheetDate('3월 중'), null);
+});
+
+test('maps columns by header name and rejects a tab without the needed headers', () => {
+  const rows = parsePlanSheet(PLAN_VALUES);
+  const first = rows.find((row) => row.id === 'w-0103');
+  assert.equal(first?.month, 1);
+  assert.equal(first?.week, 1);
+  assert.equal(first?.category, '예배');
+  assert.equal(first?.startDate, '2027-01-03');
+  assert.equal(first?.precision, 'day');
+
+  assert.throws(
+    () => parsePlanSheet([PLAN_HEADER.filter((name) => name !== '구분')]),
+    (error: unknown) => error instanceof PlanReadError && error.kind === 'bad-header',
+  );
+});
+
+test('splits a worship title into scripture and sermon title', () => {
+  assert.deepEqual(parseSermonTitle('마 16:13-19\n“예수, 그리스도 하나님의 아들”'), {
+    scripture: '마 16:13-19',
+    title: '예수, 그리스도 하나님의 아들',
+  });
+  assert.deepEqual(parseSermonTitle('요 20:24-28\n"나의 주님, 나의 하나님"'), {
+    scripture: '요 20:24-28',
+    title: '나의 주님, 나의 하나님',
+  });
+  assert.deepEqual(parseSermonTitle('특별예배 1\n(청년헌신예배)'), { scripture: null, title: '(청년헌신예배)' });
+  assert.deepEqual(parseSermonTitle('담임목사님 설교'), { scripture: null, title: null });
+});
+
+test('a normal week gets a template and a ✅ comment with specials and activities', () => {
+  const preview = renderPlanPrefill('2027-01-03', plan, noHuman);
+
+  assert.equal(preview.template, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
+  // The memo row of the week makes it ❓.
+  assert.ok(preview.comment.startsWith('❓ 연간계획 2027년 1월 1주 (1/3 주일)'), preview.comment);
+  assert.match(preview.comment, /- 성찬: 성찬예배/);
+  assert.match(preview.comment, /이번 주 활동:\n- 성찬예배 \(1\/3\)\n- 송구영신 특별새벽기도 \(12\/28~12\/31\)/);
+  assert.match(preview.comment, /다음 주 활동\(광고 후보\):\n- 1-2부 전체기도회 \(1\/8\)\n- 신년 광고 촬영/);
+  assert.match(preview.comment, /확인 필요:\n- 메모: 찬양팀 일정 다시 확인$/);
+  assert.deepEqual(preview.matchedRowIds.sort(), ['a-0103', 'a-dawn', 'a-nodate', 'a-prayer', 'm-0103', 'w-0103'].sort());
+  assertParserIgnores(preview.comment);
+});
+
+test('a row flagged 확인 필요 turns the comment into ❓', () => {
+  const preview = renderPlanPrefill('2027-01-10', plan, noHuman);
+  assert.equal(preview.template, '말씀: 요 20:24-28\n제목: 나의 주님, 나의 하나님');
+  assert.ok(preview.comment.startsWith('❓ 연간계획'));
+  assert.match(preview.comment, /확인 필요:\n- 요 20:24-28 \/ "나의 주님, 나의 하나님": 확인 필요\(요일 불일치\)/);
+  assertParserIgnores(preview.comment);
+});
+
+test('a title it cannot split goes to ❓ instead of a template', () => {
+  const preview = renderPlanPrefill('2027-01-31', plan, noHuman);
+  assert.equal(preview.template, null);
+  assert.match(preview.comment, /^❓ 연간계획/);
+  assert.match(preview.comment, /말씀\/제목을 뽑지 못했어요 \(원문: 담임목사님 설교\)/);
+  assertParserIgnores(preview.comment);
+});
+
+test('joint services and no-service weeks are noted, not asked about', () => {
+  const easter = renderPlanPrefill('2027-03-28', plan, noHuman);
+  assert.equal(easter.template, null);
+  assert.ok(easter.comment.startsWith('✅ 연간계획 2027년 3월 4주'), easter.comment);
+  assert.match(easter.comment, /- 연합예배: 부활주일 연합예배/);
+
+  const none = renderPlanPrefill('2027-04-04', plan, noHuman);
+  assert.equal(none.template, null);
+  assert.match(none.comment, /특이사항:\n- 청년예배 없음\n/);
+  // The roster-looking row is never echoed.
+  assert.doesNotMatch(none.comment, /010-1234-5678|명단/);
+  assert.match(none.comment, /개인정보로 보이는 내용이라 생략/);
+  assertParserIgnores(none.comment);
+});
+
+test('special services and month-long activities show in their start week only', () => {
+  const march1 = renderPlanPrefill('2027-03-07', plan, noHuman);
+  assert.match(march1.comment, /- 특별예배: 특별예배 1 \/ \(청년헌신예배\)/);
+  assert.match(march1.comment, /이번 주 활동:\n- 상반기 대면심방 시작 \(3월~5월\)/);
+  // A first line that is not a verse leaves 말씀 empty but still fills 제목, and asks.
+  assert.equal(march1.template, '제목: 내가 믿사오며');
+  assert.match(march1.comment, /말씀 구절을 알아보지 못했어요/);
+
+  const march2 = renderPlanPrefill('2027-03-14', plan, noHuman);
+  assert.doesNotMatch(march2.comment, /대면심방/);
+  // A special service written on the worship row is not mistaken for a sermon title.
+  assert.equal(march2.template, null);
+  assert.match(march2.comment, /- 특별예배: 특별예배 2 \/ \(선교헌신예배\)/);
+  assert.match(march2.comment, /말씀\/제목을 뽑지 못했어요/);
+});
+
+test('keys a person already typed are left out of the template', () => {
+  assert.equal(renderPlanPrefill('2027-01-03', plan, { scripture: true, title: false }).template, '제목: 예수, 그리스도 하나님의 아들');
+  assert.equal(renderPlanPrefill('2027-01-03', plan, { scripture: false, title: true }).template, '말씀: 마 16:13-19');
+  assert.equal(renderPlanPrefill('2027-01-03', plan, { scripture: true, title: true }).template, null);
+});
+
+test('an unreadable plan renders only a ⚠️ comment', () => {
+  const preview = renderPlanPrefill(
+    '2027-01-03',
+    { ok: false, error: new PlanReadError('missing-config', 'unset') },
+    noHuman,
+  );
+  assert.equal(preview.template, null);
+  assert.equal(preview.planError, 'missing-config');
+  assert.ok(preview.comment.startsWith('⚠️ 연간계획 2027년 1월 1주'));
+  assert.match(preview.comment, /스레드는 그대로/);
+  assertParserIgnores(preview.comment);
+  // Not the create-thread warning, which is a different message.
+  assert.equal(isPlanCommentMessage('⚠️ 스레드는 생성했지만 일부 단계가 실패했습니다.'), false);
+});

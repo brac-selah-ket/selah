@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { expireWorshipPrepSundayDate } from '@/lib/cache/invalidation';
 import { isCronAuthorized } from '@/lib/cron-auth';
-import { isContiPraiseTemplateMessage } from '@/lib/discord-sync/praise-template-message';
+import { isBotTemplateMessage } from '@/lib/discord-sync/bot-template-message';
 import { addMessageReaction, getActiveForumThreads, getChannel, getThreadMessages } from '@/lib/discord-sync/discord-client';
 import { parseDiscordMessages } from '@/lib/discord-parser';
 import { correctSpelling } from '@/lib/discord-sync/spell-checker';
@@ -59,11 +59,17 @@ export async function GET(request: NextRequest) {
     }
 
     const messages = await getThreadMessages(activeThread.id);
-    const newMessages = messages.filter((message) => {
+    const unprocessed = messages.filter((message) => {
       if (hasProcessedReaction(message)) return false;
       if (!message.author.bot) return true;
-      return isContiPraiseTemplateMessage(message.content);
+      return isBotTemplateMessage(message.content);
     });
+    // Later messages in the list win the merge below, so bot templates go first:
+    // what a person typed always beats what the bot prefilled.
+    const newMessages = [
+      ...unprocessed.filter((message) => message.author.bot),
+      ...unprocessed.filter((message) => !message.author.bot),
+    ];
 
     if (newMessages.length === 0) {
       return NextResponse.json({

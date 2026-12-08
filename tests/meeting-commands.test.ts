@@ -23,6 +23,8 @@ const { MEETING_NOTICE_MESSAGE, MEETING_NOTICE_COMMAND, MEETING_SUMMARY_COMMAND,
   '@/lib/meetings/commands'
 );
 
+const { ANNUAL_PLAN_COMMAND } = await import('@/lib/annual-plan/command');
+
 const CRAIG_LINK = 'https://craig.horse/rec/AbCdEf1234?key=k3y';
 
 function interaction(body: Record<string, unknown>) {
@@ -157,7 +159,7 @@ test('unknown commands, signatures, and the component flow behave as before', as
 test('the registration script registers exactly the commands and options the route reads', () => {
   const byName = Object.fromEntries(COMMANDS.map((command: { name: string }) => [command.name, command]));
 
-  expect(Object.keys(byName).sort()).toEqual([MEETING_NOTICE_COMMAND, MEETING_SUMMARY_COMMAND].sort());
+  expect(Object.keys(byName).sort()).toEqual([MEETING_NOTICE_COMMAND, MEETING_SUMMARY_COMMAND, ANNUAL_PLAN_COMMAND].sort());
   const options = (byName[MEETING_SUMMARY_COMMAND] as unknown as { options: Array<{ name: string; required: boolean }> }).options;
   expect(options.map((option) => [option.name, option.required])).toEqual([
     [LINK_OPTION, true],

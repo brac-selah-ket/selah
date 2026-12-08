@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { createFakeDiscord } from '@/lib/annual-plan/fake-discord';
+import { PLAN_VALUES } from '@/lib/annual-plan/fixtures';
+
+const state = vi.hoisted(() => ({
+  fake: null as ReturnType<typeof createFakeDiscord> | null,
+  activeThreads: [] as Array<{ id: string; name: string; parent_id: string }>,
+  createForumThread: vi.fn(),
+  archiveThread: vi.fn(),
+  sendDropdownMessage: vi.fn(),
+  readSpreadsheetValues: vi.fn(),
+  readRoleOptionsWithFallback: vi.fn(),
+}));
+
+vi.mock('@/lib/cron-auth', () => ({ isCronAuthorized: () => true }));
+vi.mock('@/lib/discord-sync/google-sheets', () => ({
+  readSpreadsheetValues: state.readSpreadsheetValues,
+  readRoleOptionsWithFallback: state.readRoleOptionsWithFallback,
+}));
+vi.mock('@/lib/discord-sync/discord-client', () => ({
+  getChannel: vi.fn(),
+  getActiveForumThreads: async () => state.activeThreads,
+  createForumThread: state.createForumThread,
+  archiveThread: state.archiveThread,
+  sendDropdownMessage: state.sendDropdownMessage,
+  getThreadMessages: (...args: [string]) => state.fake!.getThreadMessages(...args),
+  sendThreadMessage: (...args: [string, string]) => state.fake!.sendThreadMessage(...args),
+  sendChannelMessage: (...args: [string, string]) => state.fake!.sendChannelMessage(...args),
+  editThreadMessage: (...args: [string, string, string]) => state.fake!.editThreadMessage(...args),
+  removeOwnMessageReaction: (...args: [string, string, string]) => state.fake!.removeOwnMessageReaction(...args),
+}));
+
+state.fake = createFakeDiscord();
+const fake = state.fake;
+const { GET } = await import('@/app/api/cron/discord/create-thread/route');
+
+function cron(query = '') {
+  return new NextRequest(`http://localhost/api/cron/discord/create-thread${query}`);
+}
+
+beforeEach(() => {
+  // Monday 2026-12-28 09:00 local: the upcoming Sunday is 2027-01-03.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 28, 9, 0, 0));
+  vi.stubEnv('DISCORD_CHANNEL_ID', 'forum');
+  vi.stubEnv('DISCORD_GUILD_ID', 'guild');
+  vi.stubEnv('GOOGLE_PLAN_SHEET_ID', 'plan-sheet');
+  fake.reset();
+  state.activeThreads = [];
+  state.createForumThread.mockReset().mockResolvedValue({ id: 'new-thread' });
+  state.archiveThread.mockReset().mockResolvedValue(undefined);
+  state.sendDropdownMessage.mockReset().mockResolvedValue({ id: 'dropdown' });
+  state.readRoleOptionsWithFallback.mockReset().mockResolvedValue(['홍길동']);
+  state.readSpreadsheetValues.mockReset().mockResolvedValue(structuredClone(PLAN_VALUES));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+test('a new thread gets the plan template and comment right after it is created', async () => {
+  const body = await (await GET(cron())).json();
+
+  expect(body.success).toBe(true);
+  expect(state.createForumThread).toHaveBeenCalledOnce();
+  expect(body.data.prefill).toMatchObject({ template: 'sent', comment: 'sent', planError: null, error: null });
+  expect(fake.botMessages('new-thread').map((message) => message.content.split('\n')[0])).toEqual([
+    '말씀: 마 16:13-19',
+    '❓ 연간계획 2027년 1월 1주 (1/3 주일)',
+  ]);
+});
+
+test('an existing thread, even one made by hand, is filled instead of skipped', async () => {
+  state.activeThreads = [{ id: 'manual', name: '270103 예배 준비', parent_id: 'forum' }];
+  fake.human('manual', '말씀: 요 1:1');
+
+  const body = await (await GET(cron())).json();
+
+  expect(state.createForumThread).not.toHaveBeenCalled();
+  expect(body.data).toMatchObject({ threadId: 'manual', created: false, prefill: { template: 'sent', comment: 'sent' } });
+  expect(fake.botMessages('manual')[0].content).toBe('제목: 예수, 그리스도 하나님의 아들');
+
+  // The next Monday run (or a retry) changes nothing.
+  const again = await (await GET(cron())).json();
+  expect(again.data.prefill).toMatchObject({ template: 'skipped', comment: 'skipped' });
+  expect(fake.botMessages('manual')).toHaveLength(2);
+});
+
+test('without the plan sheet the thread is still created and only a ⚠️ comment is added', async () => {
+  vi.stubEnv('GOOGLE_PLAN_SHEET_ID', '');
+  state.readRoleOptionsWithFallback.mockRejectedValue(new Error('sheets down'));
+
+  const response = await GET(cron());
+  const body = await response.json();
+
+  expect(response.status).toBe(200);
+  expect(body.data.created).toBe(true);
+  expect(body.data.prefill).toMatchObject({ template: 'skipped', comment: 'sent', planError: 'missing-config' });
+  const contents = fake.botMessages('new-thread').map((message) => message.content);
+  // The existing warning report still runs, then the plan slot.
+  expect(contents[0]).toMatch(/^⚠️ 스레드는 생성했지만 일부 단계가 실패했습니다\./);
+  expect(contents[1]).toMatch(/^⚠️ 연간계획 2027년 1월 1주/);
+  expect(contents).toHaveLength(2);
+});
+
+test('a Discord failure during prefill does not fail the run', async () => {
+  const send = vi.spyOn(fake, 'sendChannelMessage').mockRejectedValue(new Error('discord 500'));
+
+  const response = await GET(cron());
+  const body = await response.json();
+
+  expect(response.status).toBe(200);
+  expect(body.data.created).toBe(true);
+  expect(body.data.prefill.error).toMatch(/Annual plan prefill failed/);
+  send.mockRestore();
+});
+
+test('dry run previews the prefill without sending anything', async () => {
+  state.activeThreads = [{ id: 'manual', name: '270103 예배 준비', parent_id: 'forum' }];
+
+  const body = await (await GET(cron('?dryRun=true'))).json();
+
+  expect(state.createForumThread).not.toHaveBeenCalled();
+  expect(fake.calls).toEqual([]);
+  expect(body.data.prefillPreview).toMatchObject({
+    sundayDate: '2027-01-03',
+    template: '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들',
+    planError: null,
+  });
+  expect(body.data.prefillPreview.comment).toMatch(/^❓ 연간계획/);
+  expect(body.data.prefillPreview.matchedRowIds).toContain('w-0103');
+});

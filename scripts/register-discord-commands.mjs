@@ -41,6 +41,12 @@ export const COMMANDS = [
       },
     ],
   },
+  {
+    name: '연간계획반영',
+    description: '이 예배 준비 스레드에 연간계획의 말씀·제목과 이번 주 일정을 다시 반영합니다',
+    type: CHAT_INPUT,
+    contexts: [GUILD_CONTEXT],
+  },
 ];
 
 async function main() {

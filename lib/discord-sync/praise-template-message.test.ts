@@ -36,10 +36,10 @@ vi.mock('@/lib/utils/arrangement-items', () => ({
 
 const {
   buildPraiseTemplateMessage,
-  isContiPraiseTemplateMessage,
   postContiPraiseTemplate,
   praiseSlotTitle,
 } = await import('./praise-template-message.ts');
+const { isBotTemplateMessage, isPlanTemplateMessage, isPraiseTemplateMessage } = await import('./bot-template-message.ts');
 
 test('builds the discord praise line from arrangement titles', () => {
   assert.equal(buildPraiseTemplateMessage(['  주를 찬양  ', '은혜']), '찬양: 주를 찬양 - 은혜');
@@ -66,10 +66,23 @@ test('mashup slot keeps both songs when there is no display title', () => {
 });
 
 test('recognizes only a praise template line', () => {
-  assert.equal(isContiPraiseTemplateMessage('찬양: 주를 찬양 - 은혜'), true);
-  assert.equal(isContiPraiseTemplateMessage('찬양：주를 찬양'), true);
-  assert.equal(isContiPraiseTemplateMessage('찬양 인도자를 선택하세요'), false);
-  assert.equal(isContiPraiseTemplateMessage('**2026년**\n찬양: 예시'), false);
+  assert.equal(isPraiseTemplateMessage('찬양: 주를 찬양 - 은혜'), true);
+  assert.equal(isPraiseTemplateMessage('찬양：주를 찬양'), true);
+  assert.equal(isPraiseTemplateMessage('찬양 인도자를 선택하세요'), false);
+  assert.equal(isPraiseTemplateMessage('**2026년**\n찬양: 예시'), false);
+});
+
+test('praise and plan template predicates never pick up each other', () => {
+  const plan = '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들';
+  assert.equal(isPlanTemplateMessage(plan), true);
+  assert.equal(isPlanTemplateMessage('제목: 나의 주님'), true);
+  assert.equal(isPraiseTemplateMessage(plan), false);
+  assert.equal(isPlanTemplateMessage('찬양: 주를 찬양'), false);
+  assert.equal(isBotTemplateMessage(plan), true);
+  assert.equal(isBotTemplateMessage('찬양: 주를 찬양'), true);
+  // The thread's opening message carries example lines, but not on its first line.
+  assert.equal(isBotTemplateMessage('**2026년 01월 04일** 예배 준비\n\n말씀: 창1:1~3'), false);
+  assert.equal(isBotTemplateMessage('✅ 연간계획 2027년 1월 1주'), false);
 });
 
 function stubConti(songTitles: string[]) {

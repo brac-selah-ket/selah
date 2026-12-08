@@ -6,6 +6,7 @@ import { parseWorshipThreadName } from '@/lib/discord-sync/cron-state';
 import { updateRoleSelectionInSheet } from '@/lib/discord-sync/google-sheets';
 import { checkAndSendWorshipPrepReadyNotification } from '@/lib/discord-sync/worship-prep-notifications';
 import { handleMeetingCommand } from '@/lib/meetings/commands';
+import { handleAnnualPlanCommand } from '@/lib/annual-plan/command';
 
 // /회의요약 keeps working in after() until the summary is posted.
 export const maxDuration = 800;
@@ -44,6 +45,7 @@ interface DiscordInteraction {
   channel?: {
     id?: string;
     name?: string;
+    parent_id?: string;
   };
   message?: {
     id?: string;
@@ -100,6 +102,11 @@ export async function POST(request: NextRequest) {
   }
 
   if (interaction.type === APPLICATION_COMMAND) {
+    const planReply = await handleAnnualPlanCommand(interaction, (task) => after(task));
+    if (planReply) {
+      return NextResponse.json(planReply);
+    }
+
     const reply = handleMeetingCommand(interaction, (task) => after(task));
     if (reply) {
       return NextResponse.json(reply);

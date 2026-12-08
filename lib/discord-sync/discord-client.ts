@@ -237,7 +237,7 @@ export async function editThreadMessage(threadId: string, messageId: string, con
     {
       method: 'PATCH',
       headers: getHeaders(),
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
     },
     { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Edit thread message' },
   );
@@ -304,4 +304,30 @@ export async function getActiveForumThreads(guildId: string, parentChannelId: st
 
   const data = await parseDiscordResponse<DiscordThreadListResponse>(response, 'Failed to fetch active threads');
   return data.threads.filter((thread) => thread.parent_id === parentChannelId);
+}
+
+export async function removeOwnMessageReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
+    { method: 'DELETE', headers: getHeaders() },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Remove own message reaction' },
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Failed to remove message reaction: ${response.status} ${body}`);
+  }
+}
+
+export async function deleteChannelMessage(channelId: string, messageId: string): Promise<void> {
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}`,
+    { method: 'DELETE', headers: getHeaders() },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Delete channel message' },
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Failed to delete channel message: ${response.status} ${body}`);
+  }
 }
