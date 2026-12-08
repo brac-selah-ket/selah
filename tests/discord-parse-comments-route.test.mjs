@@ -53,6 +53,9 @@ async function loadParseCommentsRoute() {
       export async function getActiveForumThreads() {
         return [{ id: 'thread-1', name: '260531 예배 준비' }];
       }
+      export async function getOwnBotUserId() {
+        return null;
+      }
       export async function getThreadMessages() {
         return [
           {

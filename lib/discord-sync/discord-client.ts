@@ -237,7 +237,7 @@ export async function editThreadMessage(threadId: string, messageId: string, con
     {
       method: 'PATCH',
       headers: getHeaders(),
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
     },
     { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Edit thread message' },
   );
@@ -262,9 +262,12 @@ export async function archiveThread(threadId: string): Promise<void> {
   }
 }
 
+/** Discord's maximum page size; getThreadMessages returns at most this many, newest first. */
+export const THREAD_MESSAGE_PAGE_SIZE = 100;
+
 export async function getThreadMessages(threadId: string): Promise<DiscordMessage[]> {
   const response = await fetchWithTimeout(
-    `${DISCORD_API_BASE}/channels/${threadId}/messages?limit=100`,
+    `${DISCORD_API_BASE}/channels/${threadId}/messages?limit=${THREAD_MESSAGE_PAGE_SIZE}`,
     { method: 'GET', headers: getHeaders() },
     { timeoutMs: DISCORD_READ_TIMEOUT_MS, retries: 1, label: 'Fetch thread messages' },
   );
@@ -304,4 +307,46 @@ export async function getActiveForumThreads(guildId: string, parentChannelId: st
 
   const data = await parseDiscordResponse<DiscordThreadListResponse>(response, 'Failed to fetch active threads');
   return data.threads.filter((thread) => thread.parent_id === parentChannelId);
+}
+
+export async function deleteChannelMessage(channelId: string, messageId: string): Promise<void> {
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}`,
+    { method: 'DELETE', headers: getHeaders() },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Delete channel message' },
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Failed to delete channel message: ${response.status} ${body}`);
+  }
+}
+
+let ownBotUserId: Promise<string> | null = null;
+
+/**
+ * selah's own bot user id, from GET /users/@me, read once per server instance.
+ * Returns null when Discord cannot say (no token, network, 5xx); callers then
+ * treat every bot message as their own, as before. A failure is not cached, so
+ * the next call tries again.
+ */
+export async function getOwnBotUserId(): Promise<string | null> {
+  ownBotUserId ??= (async () => {
+    const response = await fetchWithTimeout(
+      `${DISCORD_API_BASE}/users/@me`,
+      { method: 'GET', headers: getHeaders() },
+      { timeoutMs: DISCORD_READ_TIMEOUT_MS, retries: 1, label: 'Fetch own bot user' },
+    );
+    const user = await parseDiscordResponse<{ id?: string }>(response, 'Failed to fetch own bot user');
+    if (!user.id) throw new Error('Own bot user has no id');
+    return user.id;
+  })();
+
+  try {
+    return await ownBotUserId;
+  } catch (error) {
+    ownBotUserId = null;
+    console.warn('[discord] own bot user id unavailable; treating any bot message as ours', error instanceof Error ? error.message : error);
+    return null;
+  }
 }

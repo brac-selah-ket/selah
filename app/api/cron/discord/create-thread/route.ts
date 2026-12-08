@@ -5,6 +5,8 @@ import {
   createForumThread,
   getActiveForumThreads,
   getChannel,
+  getOwnBotUserId,
+  getThreadMessages,
   sendDropdownMessage,
   sendThreadMessage,
   type DiscordSelectOption,
@@ -15,8 +17,16 @@ import {
   selectWorshipThreadBySundayDate,
   type SelectedWorshipThread,
 } from '@/lib/discord-sync/cron-state';
-import { buildInitialMessage, buildThreadName, formatToYYMMDD, getUpcomingSundayDate } from '@/lib/discord-sync/thread-template';
+import {
+  buildInitialMessage,
+  buildThreadName,
+  formatToISODate,
+  formatToYYMMDD,
+  getUpcomingSundayDate,
+} from '@/lib/discord-sync/thread-template';
 import { readRoleOptionsWithFallback } from '@/lib/discord-sync/google-sheets';
+import { prefillAnnualPlan, previewPrefill, type PrefillResult } from '@/lib/annual-plan/prefill';
+import { loadAnnualPlan } from '@/lib/annual-plan/sheet';
 
 export const maxDuration = 60;
 
@@ -109,6 +119,49 @@ async function reportWarningsToThread(threadId: string, warnings: string[]): Pro
   }
 }
 
+interface PrefillSummary {
+  template: PrefillResult['template']['result'] | null;
+  comment: PrefillResult['comment']['result'] | null;
+  skipReason: string | null;
+  matchedRowIds: string[];
+  planError: string | null;
+  error: string | null;
+}
+
+/**
+ * Fills the week's 말씀/제목 and plan comment from the annual plan. Like the
+ * dropdowns, it decorates a thread that already exists, so it never fails the
+ * run: a sheet that cannot be read leaves a ⚠️ comment, and a Discord error is
+ * only reported in the response. With GOOGLE_PLAN_SHEET_ID unset the feature is
+ * off: nothing goes into the thread, only the log and this response say so.
+ */
+async function prefillThread(threadId: string, sundayIso: string): Promise<PrefillSummary> {
+  try {
+    const result = await prefillAnnualPlan(threadId, sundayIso);
+    if (result.preview.skipReason) {
+      console.info(`${LOG_PREFIX} annual plan prefill skipped: ${result.preview.skipReason}`);
+    }
+    return {
+      template: result.template.result,
+      comment: result.comment.result,
+      skipReason: result.preview.skipReason,
+      matchedRowIds: result.preview.matchedRowIds,
+      planError: result.preview.planError,
+      error: null,
+    };
+  } catch (error) {
+    console.error(`${LOG_PREFIX} annual plan prefill failed`, error);
+    return {
+      template: null,
+      comment: null,
+      skipReason: null,
+      matchedRowIds: [],
+      planError: null,
+      error: `Annual plan prefill failed: ${toMessage(error)}`,
+    };
+  }
+}
+
 export async function GET(request: NextRequest) {
   if (!isCronAuthorized(request)) {
     return NextResponse.json({ success: false, message: 'Unauthorized' }, { status: 401 });
@@ -120,6 +173,7 @@ export async function GET(request: NextRequest) {
 
     const sundayDate = getUpcomingSundayDate();
     const yymmdd = formatToYYMMDD(sundayDate);
+    const sundayIso = formatToISODate(sundayDate);
     const threadName = buildThreadName(yymmdd);
 
     const configuredGuildId = process.env.DISCORD_GUILD_ID;
@@ -144,6 +198,19 @@ export async function GET(request: NextRequest) {
       // Reads only — the point of a dry run is to prove every dependency answers,
       // including the Sheets call that a dry run used to skip entirely.
       const { options, error: roleOptionsError } = await readRoleOptions();
+      const plan = await loadAnnualPlan();
+      // A dry run reports a Discord read failure in the preview instead of failing outright.
+      let threadMessagesError: string | null = null;
+      let threadMessages = null;
+      if (existingThread) {
+        try {
+          threadMessages = await getThreadMessages(existingThread.id);
+        } catch (error) {
+          threadMessagesError = `Thread messages unavailable: ${toMessage(error)}`;
+        }
+      }
+      const ownBotId = threadMessages ? await getOwnBotUserId() : null;
+      const prefillPreview = { ...previewPrefill(sundayIso, plan, threadMessages, ownBotId), threadMessagesError };
 
       return NextResponse.json({
         success: true,
@@ -160,11 +227,14 @@ export async function GET(request: NextRequest) {
           wouldSendDropdowns: options.length > 0,
           roleOptionCount: options.length,
           roleOptionsError,
+          prefillPreview,
         },
       });
     }
 
     if (existingThread) {
+      // A thread someone opened by hand still gets this week's plan.
+      const prefill = await prefillThread(existingThread.id, sundayIso);
       return NextResponse.json({
         success: true,
         message: `Thread already exists: ${existingThread.name}`,
@@ -173,6 +243,7 @@ export async function GET(request: NextRequest) {
           threadName: existingThread.name,
           sundayDate: yymmdd,
           created: false,
+          prefill,
         },
       });
     }
@@ -190,6 +261,7 @@ export async function GET(request: NextRequest) {
       (warning): warning is string => Boolean(warning),
     );
     await reportWarningsToThread(thread.id, warnings);
+    const prefill = await prefillThread(thread.id, sundayIso);
 
     return NextResponse.json({
       success: true,
@@ -201,6 +273,7 @@ export async function GET(request: NextRequest) {
         created: true,
         closedThreadIds: closedIds,
         warnings,
+        prefill,
       },
     });
   } catch (error) {
