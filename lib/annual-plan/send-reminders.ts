@@ -66,7 +66,7 @@ export interface ReminderRunResult {
 
 export interface ReminderRunDeps {
   loadPlan: (env: Partial<Record<string, string | undefined>>) => Promise<PlanLoad>;
-  send: (channelId: string, content: string, options: { roleIds?: readonly string[] }) => Promise<{ id: string }>;
+  send: (channelId: string, content: string, options: { mentionEveryone: boolean }) => Promise<{ id: string }>;
   store: WorshipPrepNotificationStateStore;
 }
 
@@ -103,7 +103,6 @@ function emptyResult(now: Date, dryRun: boolean): ReminderRunResult {
 async function sendOne(
   reminder: PlanReminder,
   channelId: string,
-  roleId: string | null,
   now: Date,
   deps: ReminderRunDeps,
 ): Promise<ReminderItem> {
@@ -140,8 +139,7 @@ async function sendOne(
   };
   let messageId: string;
   try {
-    const roleIds = reminder.mention && roleId ? [roleId] : [];
-    messageId = (await deps.send(channelId, reminder.text, { roleIds })).id;
+    messageId = (await deps.send(channelId, reminder.text, { mentionEveryone: reminder.mention })).id;
   } catch (error) {
     if (!isDiscordRefusal(error)) {
       // Discord may have the message. Marking it failed would let the next run post it again.
@@ -197,8 +195,7 @@ export async function runPlanReminders({ now, dryRun, env = process.env, deps: o
     console.warn(`${LOG_PREFIX} 원본행 is empty on every scheduled row; reminders are grouped per record, not per source line`);
   }
 
-  const roleId = env.DISCORD_PLAN_REMINDER_ROLE_ID?.trim() || null;
-  const planned = planReminders({ rows: plan.rows, planYear: year, now, roleId });
+  const planned = planReminders({ rows: plan.rows, planYear: year, now });
   result.planYear = year;
   result.counts.due = planned.due.length;
   result.counts.unresolved = planned.unresolved;
@@ -219,7 +216,7 @@ export async function runPlanReminders({ now, dryRun, env = process.env, deps: o
   for (const reminder of planned.due) {
     let item: ReminderItem;
     try {
-      item = await sendOne(reminder, channelId, roleId, now, deps);
+      item = await sendOne(reminder, channelId, now, deps);
     } catch (error) {
       // A DB read or claim failure: nothing was sent, and the next run inside the grace window tries again.
       console.error(`${LOG_PREFIX} reminder state unavailable`, reminder.type, toMessage(error));

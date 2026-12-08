@@ -35,7 +35,6 @@ function cron(query: string) {
 beforeEach(() => {
   vi.stubEnv('GOOGLE_PLAN_SHEET_ID', 'plan-sheet');
   vi.stubEnv('DISCORD_COMMUNITY_CHANNEL_ID', 'community');
-  vi.stubEnv('DISCORD_PLAN_REMINDER_ROLE_ID', 'role-1');
   state.readSpreadsheetValues.mockReset().mockResolvedValue(structuredClone(VALUES));
   state.sendChannelMessage.mockReset().mockResolvedValue({ id: 'm1' });
   Object.values(state.store).forEach((fn) => fn.mockReset());
@@ -53,7 +52,7 @@ test('dryRun with ?now lists the due reminder and touches neither Discord nor th
   expect(response.status).toBe(200);
   expect(body.data).toMatchObject({ dryRun: true, now: '2027-01-07 20:30', planYear: 2027 });
   expect(body.data.items).toEqual([
-    expect.objectContaining({ representativeId: 'a1', sourceRow: '7', sendAt: '2027-01-07 20:00', mention: true, text: '<@&role-1> 📅 내일 1/8(금) 겨울 수련회' }),
+    expect.objectContaining({ representativeId: 'a1', sourceRow: '7', sendAt: '2027-01-07 20:00', mention: true, text: '@everyone 📅 내일 1/8(금) 겨울 수련회' }),
   ]);
   expect(state.sendChannelMessage).not.toHaveBeenCalled();
   Object.values(state.store).forEach((fn) => expect(fn).not.toHaveBeenCalled());

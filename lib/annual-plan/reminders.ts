@@ -11,7 +11,7 @@ import { addDays, safeText, type PlanRow } from '@/lib/annual-plan/plan';
 export const REMINDER_GRACE_MS = 90 * 60 * 1000;
 /** Sends tried per reminder before it is left `failed` for the ops alert. */
 export const REMINDER_MAX_ATTEMPTS = 3;
-/** Titles that make an event big enough for the D-1 role mention. */
+/** Titles that make an event big enough for the D-1 @everyone mention. */
 export const BIG_EVENT_KEYWORDS = ['수련회', '특별예배', '연합예배', '선교'] as const;
 export const PLAN_REMINDER_TYPE_PREFIX = 'plan_reminder:';
 
@@ -171,7 +171,7 @@ export function renderReminderText(
   group: readonly PlanRow[],
   sendAt: string,
   offset: string,
-  roleMention: string | null,
+  mentionEveryone: boolean,
 ): string {
   const titles = [...new Set(group.map((row) => safeText(row.title)).filter(Boolean))];
   const what = titles.join(' · ') || safeText(representative.title);
@@ -190,7 +190,8 @@ export function renderReminderText(
 
   const text = neutralizeMassMentions(body);
   const clamped = text.length <= TEXT_LIMIT ? text : `${text.slice(0, TEXT_LIMIT - 1)}…`;
-  return roleMention ? `${roleMention} ${clamped}` : clamped;
+  // The prefix goes on after neutralizing, so it is the only @everyone that can ping.
+  return mentionEveryone ? `@everyone ${clamped}` : clamped;
 }
 
 // ---------------------------------------------------------------- planning
@@ -217,8 +218,6 @@ export interface PlanRemindersInput {
   rows: readonly PlanRow[];
   planYear: number;
   now: Date;
-  /** DISCORD_PLAN_REMINDER_ROLE_ID, or null to mention nobody. */
-  roleId: string | null;
 }
 
 /**
@@ -227,7 +226,7 @@ export interface PlanRemindersInput {
  * an activity) carries the same send times on each, so reminders go out once
  * per (원본행, 발송시각).
  */
-export function planReminders({ rows, planYear, now, roleId }: PlanRemindersInput): ReminderPlan {
+export function planReminders({ rows, planYear, now }: PlanRemindersInput): ReminderPlan {
   const yearStart = `${planYear - 1}-12-01 00:00`;
   const yearEnd = `${planYear}-12-31 23:59`;
   const result: ReminderPlan = { due: [], unresolved: 0, malformed: 0, outOfYear: 0 };
@@ -272,7 +271,7 @@ export function planReminders({ rows, planYear, now, roleId }: PlanRemindersInpu
     const group = slots.map((slot) => slot.row);
     const representative = pickRepresentative(group);
     const { sendAt, offset } = slots.find((slot) => slot.row === representative)!;
-    const mention = Boolean(roleId) && isDayBefore(offset) && isBigEvent(representative.title);
+    const mention = isDayBefore(offset) && isBigEvent(representative.title);
     result.due.push({
       type: reminderType(representative.title, representative.startDate, offset),
       sundayDate: reminderSunday(representative, planYear, sendAt),
@@ -282,7 +281,7 @@ export function planReminders({ rows, planYear, now, roleId }: PlanRemindersInpu
       sendAt,
       offset: normalizeOffset(offset),
       mention,
-      text: renderReminderText(representative, group, sendAt, offset, mention ? `<@&${roleId}>` : null),
+      text: renderReminderText(representative, group, sendAt, offset, mention),
     });
   }
 

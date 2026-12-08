@@ -217,3 +217,15 @@ test('out of the plan year or without config, prefill touches nothing', async ()
   assert.deepEqual([unset.template.result, unset.comment.result], ['skipped', 'skipped']);
   assert.deepEqual(fake.calls, []);
 });
+
+test('prefill sends with no mention options, so nothing in it can ping', async () => {
+  const send = vi.spyOn(fake, 'sendChannelMessage');
+  await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.ok(send.mock.calls.length > 0);
+  for (const args of send.mock.calls) {
+    // No third argument means sendChannelMessage's default allowed_mentions { parse: [] }.
+    assert.equal(args.length, 2);
+    assert.doesNotMatch(String(args[1]), /@everyone|@here|<@&/);
+  }
+  send.mockRestore();
+});

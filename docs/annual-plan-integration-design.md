@@ -120,10 +120,11 @@
 - **5단계 집계 조건**: `type LIKE 'plan_reminder:%' AND (status = 'failed' OR (status = 'pending' AND (last_attempt_at IS NULL OR last_attempt_at < :cutoff)))`, `:cutoff` = `new Date(now - 1시간).toISOString()`. `last_attempt_at`은 `dateToDbText`(= `toISOString()`, `2027-01-30T12:00:00.000Z`) 텍스트라 **ISO 문자열끼리** 비교한다. SQLite `datetime('now', '-1 hour')`(`2027-01-30 12:00:00`, 공백 구분)과 비교하면 같은 날의 ISO 값은 `T`가 공백보다 커서 늘 "늦다"로 나와 오래된 `pending`을 놓친다. 오래된 `pending`은 "나갔는지 모르는 리마인드"다(`unknown-send`, `sent-unrecorded`, 전송 중 실행이 끊긴 경우).
 - DB 자체가 실패해서(`get`·claim이 던짐) 행을 남기지 못한 실패는 크론 응답(500)·로그로만 확인된다. 응답은 `failed` 또는 `sent-unrecorded`가 하나라도 있으면 `success: false`(500).
 - **메시지**: 한 줄. `📅 내일 1/3(일) 신입생환영회`, `📅 오늘 …`, `📅 1/31(일)~2/5(금) 캄보디아 선교 — 7일 남았어요`. 시작일이 없으면 `📅 <제목> — 리마인드 D-3`. 제목은 `safeText`로 거르고 300자에서 자른다.
-- **멘션**: 기본 `allowed_mentions: { parse: [] }`. **큰 행사 D-1**만 `<@&DISCORD_PLAN_REMINDER_ROLE_ID>`를 앞에 붙이고 `allowed_mentions: { parse: [], roles: [id] }`로 보낸다(`sendChannelMessage`의 `roleIds` 옵션).
+- **멘션**: 기본 `allowed_mentions: { parse: [] }`. **큰 행사 D-1**만 `@everyone`을 앞에 붙이고 `allowed_mentions: { parse: ['everyone'] }`로 보낸다(`sendChannelMessage`의 `mentionEveryone` 옵션). 처음 설계는 역할 멘션(`DISCORD_PLAN_REMINDER_ROLE_ID`)이었으나 2026-12-08 운영자 지시로 `@everyone`으로 바꿨고, 역할 env는 더 이상 쓰지 않는다. `@everyone`이 붙는 곳은 이 한 경우뿐이다. 다른 리마인드·주간 브리핑·prefill·운영 알림은 그대로 멘션 없이 보낸다.
   - 큰 행사 = 대표 제목(공백 무시)에 `수련회`·`특별예배`·`연합예배`·`선교` 중 하나(`BIG_EVENT_KEYWORDS`).
   - D-1 = 정규화한 오프셋이 `D-1`로 시작하고 뒤에 숫자가 없을 때(`D-1 20:00`은 포함, `D-10`은 제외).
-  - role env가 없으면 멘션하지 않는다. 본문의 `@everyone`/`@here`는 zero-width space를 끼워 무력화한다.
+  - 디스코드 `parse: ['everyone']`는 `@here`도 허용하므로, 본문(시트 제목 등)의 `@everyone`/`@here`는 zero-width space를 끼워 먼저 무력화하고 봇의 `@everyone` 접두어는 그 **뒤에** 붙인다. 그래서 울리는 건 접두어 하나뿐이다.
+  - 디스코드 서버에서 소망봇에게 「@everyone, @here, 모든 역할 멘션」 권한이 있어야 실제로 알림이 간다. 권한이 없으면 메시지는 가지만 아무도 멘션되지 않는다.
 - **꺼짐**: `GOOGLE_PLAN_SHEET_ID` 또는 `DISCORD_COMMUNITY_CHANNEL_ID`가 없으면 시트도 안 읽고 `skipReason: 'missing-config'`. 연도를 정할 수 없으면 `'plan-year-unknown'`. 시트 읽기 실패는 응답(`planError`)과 로그에만 남기고 채널에 ⚠️를 보내지 않는다.
 - **dryRun**: `?dryRun=true`는 보낼 목록(대표 id, 원본행, 발송시각, type, sunday_date, 멘션 여부, 텍스트)만 돌려준다. 디스코드 전송·DB 읽기/쓰기 없음. `?now=<ISO>`는 dryRun에서만 기준 시각을 덮어쓴다.
 - 📣-공지사항·#임원에는 쓰지 않는다.
@@ -197,4 +198,3 @@
 | `GOOGLE_PLAN_SHEET_ID` | 연간계획 스프레드시트 id | 사용(5는 없으면 시트 항목만 건너뜀) |
 | `DISCORD_COMMUNITY_CHANNEL_ID` | 🌏-청년공동체 (3·4) | 3·4 사용 |
 | `DISCORD_STAFF_CHANNEL_ID` | #임원 (5) | 5 사용 |
-| `DISCORD_PLAN_REMINDER_ROLE_ID` | 큰 행사 D-1 역할 멘션 (3) | 3 사용 |
