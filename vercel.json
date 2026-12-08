@@ -16,6 +16,10 @@
     {
       "path": "/api/cron/discord/check-worship-prep-ready",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/discord/send-plan-reminders",
+      "schedule": "*/30 * * * *"
     }
   ]
 }
