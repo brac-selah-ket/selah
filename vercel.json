@@ -20,6 +20,10 @@
     {
       "path": "/api/cron/discord/send-plan-reminders",
       "schedule": "*/30 * * * *"
+    },
+    {
+      "path": "/api/cron/discord/send-plan-weekly-brief",
+      "schedule": "0 11 * * 6"
     }
   ]
 }

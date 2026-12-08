@@ -83,7 +83,7 @@ function sundayOfWeekKey(year: number, month: number, week: number): string | nu
   return null;
 }
 
-function toYYMMDD(iso: string): string {
+export function toYYMMDD(iso: string): string {
   return iso.slice(2).replaceAll('-', '');
 }
 
@@ -149,7 +149,8 @@ export function neutralizeMassMentions(text: string): string {
   return text.replace(/@(everyone|here)/gi, '@​$1');
 }
 
-function dayLabel(iso: string): string {
+/** `1/3(일)`. */
+export function dayLabel(iso: string): string {
   const [, month, day] = iso.split('-').map(Number);
   return `${month}/${day}(${weekday(iso)})`;
 }
