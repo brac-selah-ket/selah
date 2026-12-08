@@ -2,7 +2,7 @@
 
 ## 범위
 
-이번 PR은 기능 1(월요일 prefill)과 기능 2(기존 스레드 + `/연간계획반영`)만 구현한다. 3·4·5는 아래 설계 메모만 남기고 코드·크론(`vercel.json`)은 추가하지 않는다.
+기능 1(월요일 prefill)과 기능 2(기존 스레드 + `/연간계획반영`)는 PR #61, 기능 3(리마인드 크론)은 그다음 PR에서 구현했다. 4·5는 아래 설계 메모만 있다.
 
 ## 읽는 곳
 
@@ -94,19 +94,34 @@
 
 ## 스키마
 
-운영 DB 스키마는 바꾸지 않았다. 이번 기능의 상태는 전부 디스코드 메시지에 있다.
+운영 DB 스키마는 바꾸지 않았다. 1·2의 상태는 전부 디스코드 메시지에 있고, 3(리마인드)은 기존 `worship_prep_notifications` 테이블에 행만 추가한다.
 
-## 다음 단계 설계 메모 (이번 PR 범위 밖)
+## 다음 단계 설계 메모
 
-### 3. 리마인드 — `send-plan-reminders` (*/30)
+### 3. 리마인드 — `send-plan-reminders` (*/30, 구현됨)
 
-- 대상: `리마인드`·`발송시각(KST)` 열이 있는 행. 발송 시각이 지난, 아직 안 보낸 것만 🌏-청년공동체(`DISCORD_COMMUNITY_CHANNEL_ID`)에 보낸다.
-- dedupe: `worship_prep_notifications`를 재사용한다. 코드로 확인한 내용(`lib/db/turso-schema.ts`, `drizzle/turso/0001_powerful_deathstrike.sql`, `lib/discord-sync/worship-prep-notification-state.ts`):
-  - 컬럼: `id`(PK), `sunday_date`(text not null), `type`(text not null), `status`(`pending|sent|failed`), `thread_id`, `message_id`, `attempts`, `last_attempt_at`, `sent_at`, `created_at`, `updated_at`.
-  - 유니크 인덱스 `worship_prep_notifications_week_type_unique (sunday_date, type)`.
-  - `insertPending`이 `onConflictDoNothing(sunday_date, type)`이고, `claimExisting`은 `failed` 또는 오래된 `pending`만 다시 잡는다.
-  - 따라서 `sunday_date` = 행의 기준 주일(또는 시작일), `type` = `plan_reminder:<제목+시작일+오프셋 해시>`, `thread_id` = 보낸 채널 id로 넣으면 **스키마 변경 없이** 한 번만 보내기가 된다. `type`은 길이 제한 없는 text라 해시 접두어로 충분하다.
-- 멘션: `allowed_mentions: { parse: [] }`가 기본. 큰 행사 D-1만 `DISCORD_PLAN_REMINDER_ROLE_ID` 역할을 `allowed_mentions.roles`에 명시해서 멘션한다. `@everyone`은 쓰지 않는다.
+`app/api/cron/discord/send-plan-reminders/route.ts` → `lib/annual-plan/send-reminders.ts`(실행) → `lib/annual-plan/reminders.ts`(순수 로직). 시트 로더(`loadAnnualPlan`)·연도 판정(`planYear`)·개인정보 필터(`safeText`)는 1+2 것을 그대로 쓴다. `vercel.json`에 `*/30 * * * *`로 등록했다(Pro 플랜).
+
+- **입력**: `원본행`, `제목`, `구분`, `시작일`(+`종료일`·`날짜정밀도`는 날짜 표시용), `리마인드`(예: `D-7, D-1`), `발송시각(KST)`(`yyyy-mm-dd hh:mm`, 콤마 구분). 두 열은 괄호 밖 콤마로 나누고 빈 값을 버린 뒤 같은 순서로 1:1 대응시킨다. 개수가 다르면 대응을 믿을 수 없어 그 행은 보내지 않고 `malformed`로 센다. 형식이 틀린 발송시각도 `malformed`.
+- **확인 필요**: 발송시각이 `확인 필요(...)`면 보내지 않고 응답의 `unresolved` 개수에만 넣는다.
+- **그룹핑**: 한 원본 행이 여러 레코드(예배+활동)로 나와도 같은 발송시각이 복제되므로 **(원본행, 발송시각)** 단위로 한 건만 보낸다. 원본행이 비면 레코드 id로 대신한다. 대표 레코드는 `구분=활동` 우선, 그다음 id 오름차순(숫자 인식 비교). 메시지에는 그룹 제목을 ` · `로 함께 적는다.
+- **발송 대상**: `발송시각 <= now` 이고 `now - 발송시각 <= 90분`(`REMINDER_GRACE_MS`). 정시·89분은 보내고 91분은 안 보낸다. 크론 지연·한 번 누락까지 버티고, 중복은 dedupe가 막는다. 창 밖으로 지난 건 보내지 않는다.
+- **연도 가드**: 발송시각(KST)이 `[planYear-1년 12-01 00:00, planYear 12-31 23:59]` 밖이면 보내지 않고 `outOfYear`로 센다.
+- **dedupe**: `worship_prep_notifications`를 스키마 변경 없이 재사용한다(`claimWorshipPrepNotificationWithStore`의 pending/sent/failed claim 패턴 그대로).
+  - `type` = `plan_reminder:` + `sha1("<대표 제목>|<시작일 또는 빈 값>|<오프셋 토큰 정규화>")` 앞 16자. 정규화 = 앞뒤 공백 제거, 연속 공백 하나로, 대문자.
+  - `sunday_date` = 대표 레코드의 기준 주일, 기존 `ppt_ready`와 같은 `YYMMDD`. 시작일이 있으면 그 날이 든 월~일 주의 주일(시작일이 주일이면 그 날), 없으면 연간계획 연도의 (월, 주차) 주일(주차 n = 7n-6..7n일 중 주일), 둘 다 안 되면 발송일이 든 주의 주일.
+  - `thread_id` = 채널 id(`DISCORD_COMMUNITY_CHANNEL_ID`), `message_id` = 보낸 메시지 id.
+  - `sent`면 건너뛰고, 10분 안의 `pending`도 건너뛴다(동시 실행).
+- **실패 기록·재시도**: 디스코드 전송이 실패하면 `status=failed`로 남긴다. `attempts`·`last_attempt_at`은 claim 때 올라가 있다. 유예창 안의 다음 실행이 다시 잡아 보내고, `attempts >= 3`(`REMINDER_MAX_ATTEMPTS`)인 `failed`는 더 시도하지 않는다. 5단계 운영 알림은 `type LIKE 'plan_reminder:%' AND status = 'failed'`로 모으면 된다. 응답은 실패가 하나라도 있으면 `success: false`(500).
+- **메시지**: 한 줄. `📅 내일 1/3(일) 신입생환영회`, `📅 오늘 …`, `📅 1/31(일)~2/5(금) 캄보디아 선교 — 7일 남았어요`. 시작일이 없으면 `📅 <제목> — 리마인드 D-3`. 제목은 `safeText`로 거르고 300자에서 자른다.
+- **멘션**: 기본 `allowed_mentions: { parse: [] }`. **큰 행사 D-1**만 `<@&DISCORD_PLAN_REMINDER_ROLE_ID>`를 앞에 붙이고 `allowed_mentions: { parse: [], roles: [id] }`로 보낸다(`sendChannelMessage`의 `roleIds` 옵션).
+  - 큰 행사 = 대표 제목(공백 무시)에 `수련회`·`특별예배`·`연합예배`·`선교` 중 하나(`BIG_EVENT_KEYWORDS`).
+  - D-1 = 정규화한 오프셋이 `D-1`로 시작하고 뒤에 숫자가 없을 때(`D-1 20:00`은 포함, `D-10`은 제외).
+  - role env가 없으면 멘션하지 않는다. 본문의 `@everyone`/`@here`는 zero-width space를 끼워 무력화한다.
+- **꺼짐**: `GOOGLE_PLAN_SHEET_ID` 또는 `DISCORD_COMMUNITY_CHANNEL_ID`가 없으면 시트도 안 읽고 `skipReason: 'missing-config'`. 연도를 정할 수 없으면 `'plan-year-unknown'`. 시트 읽기 실패는 응답(`planError`)과 로그에만 남기고 채널에 ⚠️를 보내지 않는다.
+- **dryRun**: `?dryRun=true`는 보낼 목록(대표 id, 원본행, 발송시각, type, sunday_date, 멘션 여부, 텍스트)만 돌려준다. 디스코드 전송·DB 읽기/쓰기 없음. `?now=<ISO>`는 dryRun에서만 기준 시각을 덮어쓴다.
+- 📣-공지사항·#임원에는 쓰지 않는다.
+- **알려진 한계**: 시트에서 대표 제목·시작일·오프셋을 고치면 type이 바뀌어 같은 리마인드가 한 번 더 갈 수 있다(유예창 안일 때만). 대표 레코드가 바뀌는 경우(활동 행 추가/삭제)도 같다.
 
 ### 4. 주간 브리핑 — 토 20:00 KST
 
@@ -121,6 +136,6 @@
 | 이름 | 용도 | 이번 PR |
 | --- | --- | --- |
 | `GOOGLE_PLAN_SHEET_ID` | 연간계획 스프레드시트 id | 사용 |
-| `DISCORD_COMMUNITY_CHANNEL_ID` | 🌏-청년공동체 (3·4) | 문서만 |
+| `DISCORD_COMMUNITY_CHANNEL_ID` | 🌏-청년공동체 (3·4) | 3 사용 |
 | `DISCORD_STAFF_CHANNEL_ID` | #임원 (5) | 문서만 |
-| `DISCORD_PLAN_REMINDER_ROLE_ID` | 큰 행사 D-1 역할 멘션 (3) | 문서만 |
+| `DISCORD_PLAN_REMINDER_ROLE_ID` | 큰 행사 D-1 역할 멘션 (3) | 3 사용 |
