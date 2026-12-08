@@ -6,6 +6,9 @@ import type { DiscordMessage } from '@/lib/discord-sync/discord-client';
 export interface FakeDiscord {
   messages: Map<string, DiscordMessage[]>;
   calls: Array<{ op: string; channelId: string; messageId?: string; content?: string; emoji?: string }>;
+  /** What GET /users/@me answers; null stands for a failed lookup. */
+  ownBotId: string | null;
+  getOwnBotUserId(): Promise<string | null>;
   human(threadId: string, content: string): void;
   /** A message from some other bot in the server, not selah. */
   otherBot(threadId: string, content: string): void;
@@ -24,6 +27,10 @@ export function createFakeDiscord(): FakeDiscord {
   const fake: FakeDiscord = {
     messages: new Map(),
     calls: [],
+    ownBotId: 'bot',
+    async getOwnBotUserId() {
+      return fake.ownBotId;
+    },
     human(threadId, content) {
       push(threadId, content, false);
     },
@@ -64,6 +71,7 @@ export function createFakeDiscord(): FakeDiscord {
     },
     reset() {
       nextId = 1;
+      fake.ownBotId = 'bot';
       fake.messages.clear();
       fake.calls.length = 0;
     },

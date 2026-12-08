@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   messages: [] as DiscordMessage[],
   reactions: [] as Array<{ messageId: string; emoji: string }>,
   updates: [] as Array<Record<string, unknown>>,
+  ownBotId: null as string | null,
 }));
 
 vi.mock('@/lib/cron-auth', () => ({ isCronAuthorized: () => true }));
@@ -24,6 +25,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
   getChannel: async () => ({ guild_id: 'guild' }),
   getActiveForumThreads: async () => [{ id: 'thread', name: '270103 예배 준비', parent_id: 'forum' }],
   getThreadMessages: async () => state.messages,
+  getOwnBotUserId: async () => state.ownBotId,
   addMessageReaction: async (_channel: string, messageId: string, emoji: string) => {
     state.reactions.push({ messageId, emoji });
   },
@@ -47,6 +49,7 @@ beforeEach(() => {
   vi.stubEnv('DISCORD_GUILD_ID', 'guild');
   state.reactions = [];
   state.updates = [];
+  state.ownBotId = null;
 });
 
 test('parse-comments reads the plan template, ignores the plan comment, and lets people win', async () => {
@@ -76,8 +79,8 @@ test('a person\'s 찬양 in the same batch beats the conti praise template', asy
   expect(state.updates).toEqual([{ songs: ['사람곡1', '사람곡2'] }]);
 });
 
-test('with DISCORD_APPLICATION_ID set, another bot\'s 말씀/제목 lines are not read', async () => {
-  vi.stubEnv('DISCORD_APPLICATION_ID', 'bot');
+test('once the bot knows its own user id, another bot\'s 말씀/제목 lines are not read', async () => {
+  state.ownBotId = 'bot';
   const other = message('other', '제목: 다른 봇 회의요약 조각', true);
   other.author = { id: 'other-bot', username: 'other', bot: true };
   state.messages = [other, message('template', '말씀: 마 16:13-19', true)];

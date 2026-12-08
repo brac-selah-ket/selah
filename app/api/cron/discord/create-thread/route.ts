@@ -5,6 +5,7 @@ import {
   createForumThread,
   getActiveForumThreads,
   getChannel,
+  getOwnBotUserId,
   getThreadMessages,
   sendDropdownMessage,
   sendThreadMessage,
@@ -204,7 +205,8 @@ export async function GET(request: NextRequest) {
           threadMessagesError = `Thread messages unavailable: ${toMessage(error)}`;
         }
       }
-      const prefillPreview = { ...previewPrefill(sundayIso, plan, threadMessages), threadMessagesError };
+      const ownBotId = threadMessages ? await getOwnBotUserId() : null;
+      const prefillPreview = { ...previewPrefill(sundayIso, plan, threadMessages, ownBotId), threadMessagesError };
 
       return NextResponse.json({
         success: true,

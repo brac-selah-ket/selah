@@ -23,6 +23,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
   getThreadMessages,
   sendThreadMessage,
   editThreadMessage,
+  getOwnBotUserId: async () => null,
 }));
 
 vi.mock('@/lib/discord-sync/google-sheets', () => ({

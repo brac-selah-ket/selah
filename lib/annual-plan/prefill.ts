@@ -4,6 +4,7 @@ import { PROCESSED_REACTIONS } from '@/lib/discord-sync/cron-state';
 import {
   THREAD_MESSAGE_PAGE_SIZE,
   editThreadMessage,
+  getOwnBotUserId,
   getThreadMessages,
   removeOwnMessageReaction,
   sendChannelMessage,
@@ -49,22 +50,31 @@ export function findHumanKeys(messages: readonly DiscordMessage[]): HumanKeys {
   return keys;
 }
 
-function findOwnBotMessage(messages: readonly DiscordMessage[], matches: (content: string) => boolean): DiscordMessage | null {
-  return messages.find((message) => isOwnBotAuthor(message.author) && matches(message.content)) ?? null;
+function findOwnBotMessage(
+  messages: readonly DiscordMessage[],
+  ownBotId: string | null,
+  matches: (content: string) => boolean,
+): DiscordMessage | null {
+  return messages.find((message) => isOwnBotAuthor(message.author, ownBotId) && matches(message.content)) ?? null;
 }
 
-export function readThreadContext(messages: readonly DiscordMessage[] | null): ThreadContext {
+export function readThreadContext(messages: readonly DiscordMessage[] | null, ownBotId: string | null): ThreadContext {
   if (!messages) return EMPTY_THREAD;
   return {
     human: findHumanKeys(messages),
-    hasTemplate: findOwnBotMessage(messages, isPlanTemplateMessage) !== null,
+    hasTemplate: findOwnBotMessage(messages, ownBotId, isPlanTemplateMessage) !== null,
     historyTruncated: messages.length >= THREAD_MESSAGE_PAGE_SIZE,
   };
 }
 
 /** Renders what prefill would post, without writing anything. `messages` is null for a thread that does not exist yet. */
-export function previewPrefill(sundayIso: string, plan: PlanLoad, messages: readonly DiscordMessage[] | null): PrefillPreview {
-  return renderPlanPrefill(sundayIso, plan, readThreadContext(messages));
+export function previewPrefill(
+  sundayIso: string,
+  plan: PlanLoad,
+  messages: readonly DiscordMessage[] | null,
+  ownBotId: string | null,
+): PrefillPreview {
+  return renderPlanPrefill(sundayIso, plan, readThreadContext(messages, ownBotId));
 }
 
 async function upsertSlot(threadId: string, existing: DiscordMessage | null, content: string): Promise<SlotOutcome> {
@@ -146,10 +156,14 @@ export async function prefillAnnualPlan(
   sundayIso: string,
   plan?: PlanLoad,
 ): Promise<PrefillResult> {
-  const [loaded, messages] = await Promise.all([plan ?? loadAnnualPlan(), getThreadMessages(threadId)]);
-  const preview = previewPrefill(sundayIso, loaded, messages);
+  const [loaded, messages, ownBotId] = await Promise.all([
+    plan ?? loadAnnualPlan(),
+    getThreadMessages(threadId),
+    getOwnBotUserId(),
+  ]);
+  const preview = previewPrefill(sundayIso, loaded, messages, ownBotId);
 
-  const existingTemplate = findOwnBotMessage(messages, isPlanTemplateMessage);
+  const existingTemplate = findOwnBotMessage(messages, ownBotId, isPlanTemplateMessage);
   let template: SlotOutcome = { result: 'skipped', messageId: existingTemplate?.id ?? null };
   let reparse = false;
   let sheetPending = false;
@@ -157,7 +171,7 @@ export async function prefillAnnualPlan(
     ({ outcome: template, reparse, sheetPending } = await upsertTemplate(threadId, existingTemplate, preview.template));
   }
 
-  const existingComment = findOwnBotMessage(messages, isPlanCommentMessage);
+  const existingComment = findOwnBotMessage(messages, ownBotId, isPlanCommentMessage);
   // A sheet outage should not wipe a comment an earlier run filled in correctly.
   const keepEarlierComment = !loaded.ok && existingComment !== null && !existingComment.content.startsWith('⚠️');
   const comment = keepEarlierComment

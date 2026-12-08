@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { expireWorshipPrepSundayDate } from '@/lib/cache/invalidation';
 import { isCronAuthorized } from '@/lib/cron-auth';
 import { isBotTemplateMessage, isOwnBotAuthor } from '@/lib/discord-sync/bot-template-message';
-import { addMessageReaction, getActiveForumThreads, getChannel, getThreadMessages } from '@/lib/discord-sync/discord-client';
+import { addMessageReaction, getActiveForumThreads, getChannel, getOwnBotUserId, getThreadMessages } from '@/lib/discord-sync/discord-client';
 import { parseDiscordMessages } from '@/lib/discord-parser';
 import { correctSpelling } from '@/lib/discord-sync/spell-checker';
 import { findRowByDate, updateWorshipData } from '@/lib/discord-sync/google-sheets';
@@ -58,11 +58,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: true, message: 'No active thread found' });
     }
 
-    const messages = await getThreadMessages(activeThread.id);
+    const [messages, ownBotId] = await Promise.all([getThreadMessages(activeThread.id), getOwnBotUserId()]);
     const unprocessed = messages.filter((message) => {
       if (hasProcessedReaction(message)) return false;
       if (!message.author.bot) return true;
-      return isOwnBotAuthor(message.author) && isBotTemplateMessage(message.content);
+      return isOwnBotAuthor(message.author, ownBotId) && isBotTemplateMessage(message.content);
     });
     // Later messages in the list win the merge below, so bot templates go first:
     // what a person typed always beats what the bot prefilled.

@@ -30,16 +30,12 @@ export interface MessageAuthorLike {
 }
 
 /**
- * Whether a message was written by selah's own bot. A bot user's id is its
- * application id, so with DISCORD_APPLICATION_ID set another bot's `말씀:` or
- * `찬양:` line is never read into the sheet or edited. Without it, any bot counts,
- * as before.
+ * Whether a message was written by selah's own bot. `ownBotId` comes from
+ * `getOwnBotUserId()` (GET /users/@me), so another bot's `말씀:` or `찬양:` line
+ * is never read into the sheet or edited. With no id (Discord could not say),
+ * any bot counts, as before.
  */
-export function isOwnBotAuthor(
-  author: MessageAuthorLike,
-  env: Partial<Record<string, string | undefined>> = process.env,
-): boolean {
+export function isOwnBotAuthor(author: MessageAuthorLike, ownBotId: string | null): boolean {
   if (!author.bot) return false;
-  const ownId = env.DISCORD_APPLICATION_ID?.trim();
-  return ownId ? author.id === ownId : true;
+  return ownBotId ? author.id === ownBotId : true;
 }

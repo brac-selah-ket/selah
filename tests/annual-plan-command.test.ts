@@ -25,6 +25,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
   addMessageReaction: vi.fn(),
   editInteractionResponse: state.editReply,
   getThreadMessages: (...args: [string]) => state.fake!.getThreadMessages(...args),
+  getOwnBotUserId: () => state.fake!.getOwnBotUserId(),
   sendChannelMessage: (...args: [string, string]) => state.fake!.sendChannelMessage(...args),
   editThreadMessage: (...args: [string, string, string]) => state.fake!.editThreadMessage(...args),
   removeOwnMessageReaction: (...args: [string, string, string]) => state.fake!.removeOwnMessageReaction(...args),

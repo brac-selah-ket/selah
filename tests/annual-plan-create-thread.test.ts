@@ -26,6 +26,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
   archiveThread: state.archiveThread,
   sendDropdownMessage: state.sendDropdownMessage,
   getThreadMessages: (...args: [string]) => state.fake!.getThreadMessages(...args),
+  getOwnBotUserId: () => state.fake!.getOwnBotUserId(),
   sendThreadMessage: (...args: [string, string]) => state.fake!.sendThreadMessage(...args),
   sendChannelMessage: (...args: [string, string]) => state.fake!.sendChannelMessage(...args),
   editThreadMessage: (...args: [string, string, string]) => state.fake!.editThreadMessage(...args),

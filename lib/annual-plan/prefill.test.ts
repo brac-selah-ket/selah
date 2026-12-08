@@ -13,6 +13,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => {
   return {
     THREAD_MESSAGE_PAGE_SIZE: 100,
     getThreadMessages: call('getThreadMessages'),
+    getOwnBotUserId: call('getOwnBotUserId'),
     sendChannelMessage: call('sendChannelMessage'),
     editThreadMessage: call('editThreadMessage'),
     removeOwnMessageReaction: call('removeOwnMessageReaction'),
@@ -186,15 +187,18 @@ test('a thread with a full page of messages gets no template, so nothing out of 
   assert.match(fake.botMessages(THREAD)[0].content, /^❓ 연간계획[\s\S]*메시지가 많아\(100개 이상\) 말씀\/제목 템플릿은 생략했어요/);
 });
 
-test('with DISCORD_APPLICATION_ID set, another bot\'s 말씀/제목 message is never edited', async () => {
-  vi.stubEnv('DISCORD_APPLICATION_ID', 'bot');
-  try {
-    fake.otherBot(THREAD, '제목: 다른 봇이 쓴 줄');
-    const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
-    assert.equal(result.template.result, 'sent');
-    assert.equal(fake.calls.some((call) => call.op === 'edit'), false);
-    assert.equal(fake.messages.get(THREAD)![0].content, '제목: 다른 봇이 쓴 줄');
-  } finally {
-    vi.unstubAllEnvs();
-  }
+test('another bot\'s 말씀/제목 message is never edited once the bot knows its own user id', async () => {
+  fake.otherBot(THREAD, '제목: 다른 봇이 쓴 줄');
+  const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.equal(result.template.result, 'sent');
+  assert.equal(fake.calls.some((call) => call.op === 'edit'), false);
+  assert.equal(fake.messages.get(THREAD)![0].content, '제목: 다른 봇이 쓴 줄');
+});
+
+test('without its own user id the bot falls back to treating any bot message as its own', async () => {
+  fake.ownBotId = null;
+  fake.otherBot(THREAD, '제목: 다른 봇이 쓴 줄');
+  const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.equal(result.template.result, 'edited');
+  assert.equal(result.template.messageId, fake.messages.get(THREAD)![0].id);
 });

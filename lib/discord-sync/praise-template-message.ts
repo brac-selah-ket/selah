@@ -1,5 +1,5 @@
 import { isOwnBotAuthor, isPraiseTemplateMessage } from '@/lib/discord-sync/bot-template-message';
-import { editThreadMessage, getThreadMessages, sendThreadMessage } from '@/lib/discord-sync/discord-client';
+import { editThreadMessage, getOwnBotUserId, getThreadMessages, sendThreadMessage } from '@/lib/discord-sync/discord-client';
 import { toSheetDateFromYYMMDD } from '@/lib/discord-sync/cron-state';
 import { findRowByDate, updateContiSongsInSheet } from '@/lib/discord-sync/google-sheets';
 import { findDiscordThreadForSundayDate, resolveDiscordGuildId } from '@/lib/discord-sync/worship-prep-notifications';
@@ -51,9 +51,9 @@ export async function postContiPraiseTemplate(contiId: string): Promise<'sent' |
   const thread = await findDiscordThreadForSundayDate(toYYMMDDFromIsoDate(conti.date));
   if (!thread) return 'skipped';
 
-  const messages = await getThreadMessages(thread.id);
+  const [messages, ownBotId] = await Promise.all([getThreadMessages(thread.id), getOwnBotUserId()]);
   const existing = messages.find(
-    (message) => isOwnBotAuthor(message.author) && isPraiseTemplateMessage(message.content),
+    (message) => isOwnBotAuthor(message.author, ownBotId) && isPraiseTemplateMessage(message.content),
   );
 
   let result: 'sent' | 'edited';
@@ -99,9 +99,9 @@ export async function getContiPraiseThreadStatus(contiId: string): Promise<Conti
 
     if (!thread || !guildId) return { threadUrl: null, lastSentAt: null };
 
-    const messages = await getThreadMessages(thread.id);
+    const [messages, ownBotId] = await Promise.all([getThreadMessages(thread.id), getOwnBotUserId()]);
     const existing = messages.find(
-      (message) => isOwnBotAuthor(message.author) && isPraiseTemplateMessage(message.content),
+      (message) => isOwnBotAuthor(message.author, ownBotId) && isPraiseTemplateMessage(message.content),
     );
 
     return {

@@ -334,3 +334,32 @@ export async function deleteChannelMessage(channelId: string, messageId: string)
     throw new Error(`Failed to delete channel message: ${response.status} ${body}`);
   }
 }
+
+let ownBotUserId: Promise<string> | null = null;
+
+/**
+ * selah's own bot user id, from GET /users/@me, read once per server instance.
+ * Returns null when Discord cannot say (no token, network, 5xx); callers then
+ * treat every bot message as their own, as before. A failure is not cached, so
+ * the next call tries again.
+ */
+export async function getOwnBotUserId(): Promise<string | null> {
+  ownBotUserId ??= (async () => {
+    const response = await fetchWithTimeout(
+      `${DISCORD_API_BASE}/users/@me`,
+      { method: 'GET', headers: getHeaders() },
+      { timeoutMs: DISCORD_READ_TIMEOUT_MS, retries: 1, label: 'Fetch own bot user' },
+    );
+    const user = await parseDiscordResponse<{ id?: string }>(response, 'Failed to fetch own bot user');
+    if (!user.id) throw new Error('Own bot user has no id');
+    return user.id;
+  })();
+
+  try {
+    return await ownBotUserId;
+  } catch (error) {
+    ownBotUserId = null;
+    console.warn('[discord] own bot user id unavailable; treating any bot message as ours', error instanceof Error ? error.message : error);
+    return null;
+  }
+}
