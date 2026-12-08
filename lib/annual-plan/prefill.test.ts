@@ -50,7 +50,7 @@ test('send, then skip, then replace: the thread never collects duplicate bot mes
   assert.equal(first.comment.result, 'sent');
   assert.deepEqual(
     fake.botMessages(THREAD).map((message) => message.content.split('\n')[0]),
-    ['말씀: 마 16:13-19', '❓ 연간계획 2027년 1월 1주 (1/3 주일)'],
+    ['말씀: 마 16:13-19', '✅ 연간계획 2027년 1월 1주 (1/3 주일)'],
   );
 
   const second = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
@@ -105,7 +105,7 @@ test('what a person typed stays theirs', async () => {
   assert.equal(none.template.result, 'skipped');
   assert.equal(none.template.messageId, null);
   assert.equal(fake.botMessages(THREAD).length, 1);
-  assert.ok(fake.botMessages(THREAD)[0].content.startsWith('❓ 연간계획'));
+  assert.ok(fake.botMessages(THREAD)[0].content.startsWith('✅ 연간계획'));
 });
 
 test('an unreadable plan leaves a ⚠️ comment and no template', async () => {
@@ -216,4 +216,16 @@ test('out of the plan year or without config, prefill touches nothing', async ()
   assert.equal(unset.preview.skipReason, 'missing-config');
   assert.deepEqual([unset.template.result, unset.comment.result], ['skipped', 'skipped']);
   assert.deepEqual(fake.calls, []);
+});
+
+test('prefill sends with no mention options, so nothing in it can ping', async () => {
+  const send = vi.spyOn(fake, 'sendChannelMessage');
+  await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
+  assert.ok(send.mock.calls.length > 0);
+  for (const args of send.mock.calls) {
+    // No third argument means sendChannelMessage's default allowed_mentions { parse: [] }.
+    assert.equal(args.length, 2);
+    assert.doesNotMatch(String(args[1]), /@everyone|@here|<@&/);
+  }
+  send.mockRestore();
 });

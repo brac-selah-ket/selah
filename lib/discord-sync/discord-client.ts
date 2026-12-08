@@ -204,15 +204,15 @@ export async function sendThreadMessage(threadId: string, content: string): Prom
 
 /**
  * Posts to a channel or thread with mentions disabled, so text a model wrote can never ping @everyone.
- * `roleIds` names the only roles that may ping; nothing else in the text does.
+ * `mentionEveryone` lets an `@everyone` in `content` ping; Discord's `everyone` parse also
+ * covers @here, so the caller must neutralize every @everyone/@here it did not put there itself.
  */
 export async function sendChannelMessage(
   channelId: string,
   content: string,
-  options: { roleIds?: readonly string[] } = {},
+  options: { mentionEveryone?: boolean } = {},
 ): Promise<{ id: string }> {
-  const roles = options.roleIds?.filter(Boolean) ?? [];
-  const allowedMentions = roles.length > 0 ? { parse: [], roles } : { parse: [] };
+  const allowedMentions = { parse: options.mentionEveryone ? ['everyone'] : [] };
   const response = await fetchWithTimeout(
     `${DISCORD_API_BASE}/channels/${channelId}/messages`,
     {

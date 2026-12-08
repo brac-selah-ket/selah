@@ -54,8 +54,8 @@ function kst(text: string): Date {
   return instant;
 }
 
-function plan(now: string, roleId: string | null = null, rows = ROWS) {
-  return planReminders({ rows, planYear: 2027, now: kst(now), roleId });
+function plan(now: string, rows = ROWS) {
+  return planReminders({ rows, planYear: 2027, now: kst(now) });
 }
 
 describe('planReminders', () => {
@@ -73,7 +73,7 @@ describe('planReminders', () => {
 
   test('without an activity the lowest id represents the group', () => {
     const rows = ROWS.filter((row) => row.sourceRow === '12').map((row) => ({ ...row, category: '예배' }));
-    expect(plan('2027-01-02 20:10', null, rows).due[0].representativeId).toBe('r1');
+    expect(plan('2027-01-02 20:10', rows).due[0].representativeId).toBe('r1');
   });
 
   test('due on the dot, at 89 minutes, not at 91 or before the time', () => {
@@ -96,7 +96,7 @@ describe('planReminders', () => {
 
   test('offsets and times that do not pair up are not guessed at', () => {
     const rows = parsePlanSheet(sheet([{ id: 'x', 월: '1월', 구분: '활동', 제목: 'A', 시작일: '2027-01-03', 리마인드: 'D-1', '발송시각(KST)': '2027-01-02 20:00, 2027-01-03 08:00' }]));
-    const result = plan('2027-01-02 20:00', null, rows);
+    const result = plan('2027-01-02 20:00', rows);
     expect(result.due).toHaveLength(0);
     expect(result.malformed).toBe(2);
   });
@@ -107,21 +107,21 @@ describe('planReminders', () => {
       { id: 'edge', 월: '1월', 구분: '활동', 제목: 'B', 시작일: '2027-01-03', 리마인드: 'D-33', '발송시각(KST)': '2026-12-01 00:00' },
       { id: 'next', 월: '12월', 구분: '활동', 제목: 'C', 시작일: '2027-12-31', 리마인드: 'D+1', '발송시각(KST)': '2028-01-01 00:00' },
     ]));
-    expect(plan('2026-11-24 10:30', null, rows)).toMatchObject({ due: [], outOfYear: 2 });
-    expect(plan('2026-12-01 00:30', null, rows).due.map((item) => item.representativeId)).toEqual(['edge']);
-    expect(plan('2028-01-01 00:30', null, rows).due).toEqual([]);
+    expect(plan('2026-11-24 10:30', rows)).toMatchObject({ due: [], outOfYear: 2 });
+    expect(plan('2026-12-01 00:30', rows).due.map((item) => item.representativeId)).toEqual(['edge']);
+    expect(plan('2028-01-01 00:30', rows).due).toEqual([]);
   });
 
-  test('big event D-1 mentions the role; D-7, small events and no role env do not', () => {
-    const bigD1 = plan('2027-01-30 12:00', 'role-1').due[0];
+  test('big event D-1 starts with @everyone; D-7 and small events do not', () => {
+    const bigD1 = plan('2027-01-30 12:00').due[0];
     expect(bigD1.mention).toBe(true);
-    expect(bigD1.text.startsWith('<@&role-1> 📅 내일 1/31(일)~2/5(금) 캄보디아 선교')).toBe(true);
+    expect(bigD1.text).toBe('@everyone 📅 내일 1/31(일)~2/5(금) 캄보디아 선교');
 
-    expect(plan('2027-01-24 12:00', 'role-1').due[0].mention).toBe(false);
-    expect(plan('2027-05-08 19:00', 'role-1').due[0].mention).toBe(false);
-    const noRole = plan('2027-01-30 12:00', null).due[0];
-    expect(noRole.mention).toBe(false);
-    expect(noRole.text).not.toContain('<@&');
+    for (const now of ['2027-01-24 12:00', '2027-05-08 19:00']) {
+      const item = plan(now).due[0];
+      expect(item.mention).toBe(false);
+      expect(item.text).not.toMatch(/@everyone|@here|<@&/);
+    }
   });
 
   test('D-1 with a time counts as D-1, D-10 does not', () => {
@@ -131,15 +131,17 @@ describe('planReminders', () => {
     expect(isDayBefore('D-7')).toBe(false);
   });
 
-  test('@everyone and @here in a title cannot ping', () => {
-    const { text } = plan('2027-03-05 19:00', 'role-1').due[0];
-    expect(text).not.toMatch(/@everyone|@here/);
-    expect(text).toContain('@​everyone');
+  test('@everyone and @here in a title cannot ping, even under the big D-1 @everyone prefix', () => {
+    const { text, mention } = plan('2027-03-05 19:00').due[0];
+    expect(mention).toBe(true);
+    expect(text).toBe('@everyone 📅 내일 3/6(토) @\u200beveryone 봄 수련회 @\u200bhere');
+    // The prefix is the only live mass mention.
+    expect(text.match(/@everyone|@here/g)).toEqual(['@everyone']);
   });
 
   test('private-looking titles are not echoed', () => {
     const rows = parsePlanSheet(sheet([{ id: 'p', 월: '1월', 구분: '활동', 제목: '새가족 연락처 010-1234-5678', 시작일: '2027-01-03', 리마인드: 'D-1', '발송시각(KST)': '2027-01-02 20:00' }]));
-    expect(plan('2027-01-02 20:00', null, rows).due[0].text).toBe('📅 내일 1/3(일) (개인정보로 보이는 내용이라 생략)');
+    expect(plan('2027-01-02 20:00', rows).due[0].text).toBe('📅 내일 1/3(일) (개인정보로 보이는 내용이라 생략)');
   });
 
   test('dedupe key: type hashes title|start|offset; sunday_date is the start week Sunday, else 월/주차', () => {
@@ -152,7 +154,7 @@ describe('planReminders', () => {
       { id: 'sat', 월: '3월', 구분: '활동', 제목: 'A', 시작일: '2027-03-06', 리마인드: 'D-1', '발송시각(KST)': '2027-03-05 19:00' },
       { id: 'nodate', 월: '3월', 주차: '2주', 구분: '활동', 제목: 'B', 리마인드: 'D-1', '발송시각(KST)': '2027-03-05 19:00' },
     ]));
-    const due = plan('2027-03-05 19:00', null, rows).due;
+    const due = plan('2027-03-05 19:00', rows).due;
     expect(due.find((entry) => entry.representativeId === 'sat')?.sundayDate).toBe('270307');
     expect(due.find((entry) => entry.representativeId === 'nodate')?.sundayDate).toBe('270314');
   });
@@ -198,7 +200,7 @@ function memoryStore(initial: WorshipPrepNotificationRecord[] = []) {
   return { store, records, writes };
 }
 
-const ENV = { GOOGLE_PLAN_SHEET_ID: 'sheet', DISCORD_COMMUNITY_CHANNEL_ID: 'community', DISCORD_PLAN_REMINDER_ROLE_ID: 'role-1' };
+const ENV = { GOOGLE_PLAN_SHEET_ID: 'sheet', DISCORD_COMMUNITY_CHANNEL_ID: 'community' };
 
 function deps(overrides: Partial<ReminderRunDeps> = {}, store = memoryStore()) {
   const send = vi.fn(async () => ({ id: 'msg-1' }));
@@ -214,20 +216,54 @@ function record(type: string, sundayDate: string, extra: Partial<WorshipPrepNoti
 const MISSION_D1 = { type: reminderType('캄보디아 선교', '2027-01-31', 'D-1'), sundayDate: '270131' };
 
 describe('runPlanReminders', () => {
-  test('sends to the community channel with the role allowed only for big D-1, and records it sent', async () => {
+  test('sends to the community channel with @everyone allowed only for big D-1, and records it sent', async () => {
     const d = deps();
     const result = await runPlanReminders({ now: kst('2027-01-30 12:05'), dryRun: false, env: ENV, deps: d.all });
 
-    expect(d.send).toHaveBeenCalledWith('community', expect.stringMatching(/^<@&role-1> 📅 내일/), { roleIds: ['role-1'] });
+    expect(d.send).toHaveBeenCalledWith('community', '@everyone 📅 내일 1/31(일)~2/5(금) 캄보디아 선교', { mentionEveryone: true });
     expect(result.counts).toMatchObject({ due: 1, sent: 1, failed: 0 });
     const saved = d.memory.records.get(`${MISSION_D1.sundayDate}|${MISSION_D1.type}`)!;
     expect(saved).toMatchObject({ status: 'sent', threadId: 'community', messageId: 'msg-1', attempts: 1 });
   });
 
-  test('a small event sends with no roles allowed', async () => {
+  test('a small event, or a big event before D-1, sends with no mentions allowed', async () => {
     const d = deps();
     await runPlanReminders({ now: kst('2027-05-08 19:00'), dryRun: false, env: ENV, deps: d.all });
-    expect(d.send).toHaveBeenCalledWith('community', '📅 내일 5/9(일) 체육대회', { roleIds: [] });
+    expect(d.send).toHaveBeenCalledWith('community', '📅 내일 5/9(일) 체육대회', { mentionEveryone: false });
+
+    const early = deps();
+    await runPlanReminders({ now: kst('2027-01-24 12:05'), dryRun: false, env: ENV, deps: early.all });
+    expect(early.send).toHaveBeenCalledWith('community', expect.not.stringMatching(/@everyone/), { mentionEveryone: false });
+  });
+
+  test('the Discord request allows everyone only for big D-1, and title mentions stay defused', async () => {
+    vi.stubEnv('DISCORD_BOT_TOKEN', 'fake-token-for-test');
+    fetchWithTimeout.mockImplementation(async () => new Response(JSON.stringify({ id: 'm' }), { status: 200 }));
+    const loadPlan = vi.fn(async (): Promise<PlanLoad> => ({ ok: true, rows: ROWS }));
+    const sentAt = async (now: string) => {
+      fetchWithTimeout.mockClear();
+      await runPlanReminders({ now: kst(now), dryRun: false, env: ENV, deps: { loadPlan, store: memoryStore().store } });
+      expect(fetchWithTimeout).toHaveBeenCalledOnce();
+      return JSON.parse(fetchWithTimeout.mock.calls[0][1].body);
+    };
+
+    expect(await sentAt('2027-01-30 12:05')).toEqual({
+      content: '@everyone 📅 내일 1/31(일)~2/5(금) 캄보디아 선교',
+      allowed_mentions: { parse: ['everyone'] },
+    });
+
+    // A big D-1 whose title holds @everyone/@here: only the bot's prefix is live.
+    const titled = await sentAt('2027-03-05 19:05');
+    expect(titled.allowed_mentions).toEqual({ parse: ['everyone'] });
+    expect(titled.content.match(/@everyone|@here/g)).toEqual(['@everyone']);
+    expect(titled.content.startsWith('@everyone ')).toBe(true);
+
+    // Big event before D-1, and a small event at D-1.
+    for (const now of ['2027-01-24 12:05', '2027-05-08 19:05']) {
+      const body = await sentAt(now);
+      expect(body.allowed_mentions).toEqual({ parse: [] });
+      expect(body.content).not.toMatch(/@everyone|@here|<@&/);
+    }
   });
 
   test('already sent, or pending from a run minutes ago, is skipped', async () => {

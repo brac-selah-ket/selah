@@ -16,17 +16,17 @@ afterEach(() => {
   fetchWithTimeout.mockReset();
 });
 
-test('mentions stay off unless a role is named, and then only that role may ping', async () => {
+test('mentions stay off unless @everyone is asked for, and then only everyone may ping', async () => {
   vi.stubEnv('DISCORD_BOT_TOKEN', 'fake-token-for-test');
   fetchWithTimeout.mockImplementation(async () => new Response(JSON.stringify({ id: 'm' }), { status: 200 }));
 
   await sendChannelMessage('c', 'hi');
   expect(sentBody().allowed_mentions).toEqual({ parse: [] });
 
-  await sendChannelMessage('c', '<@&r1> hi', { roleIds: ['r1'] });
-  expect(sentBody().allowed_mentions).toEqual({ parse: [], roles: ['r1'] });
+  await sendChannelMessage('c', '@everyone hi', { mentionEveryone: true });
+  expect(sentBody()).toEqual({ content: '@everyone hi', allowed_mentions: { parse: ['everyone'] } });
 
-  await sendChannelMessage('c', 'hi', { roleIds: [] });
+  await sendChannelMessage('c', 'hi', { mentionEveryone: false });
   expect(sentBody().allowed_mentions).toEqual({ parse: [] });
 });
 
