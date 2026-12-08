@@ -21,6 +21,11 @@ export type BriefOutcome =
   /** Discord took the message but marking it sent failed; the row stays `pending`, so it is never sent again. */
   | 'sent-unrecorded'
   | 'failed'
+  /**
+   * The send failed and so did marking it failed: the row stays `pending`, so a
+   * manual rerun skips it. Someone has to set the row to `failed` (or delete it) first.
+   */
+  | 'failed-unrecorded'
   | 'already-sent'
   /** An earlier run claimed it and never recorded the result. It may have gone out, so it is not sent again. */
   | 'pending'
@@ -39,6 +44,7 @@ export interface BriefRunResult {
   type: string;
   /** YYMMDD of the week's Sunday, the dedupe key with `type`. */
   sundayDate: string;
+  /** Every entry in the week, including any the 2000-character limit folded into `…외 N건`. */
   itemCount: number;
   rowIds: string[];
   text: string | null;
@@ -97,7 +103,12 @@ async function deliver(text: string, sundayDate: string, channelId: string, now:
     messageId = (await deps.send(channelId, text)).id;
   } catch (error) {
     console.error(`${LOG_PREFIX} send failed`, sundayDate, toMessage(error));
-    await markWorshipPrepNotificationFailedWithStore(deps.store, reference, now);
+    try {
+      await markWorshipPrepNotificationFailedWithStore(deps.store, reference, now);
+    } catch (markError) {
+      console.error(`${LOG_PREFIX} send failed and not recorded`, sundayDate, toMessage(markError));
+      return { ...none, outcome: 'failed-unrecorded', attempts: reference.attempts, error: `${toMessage(error)}; ${toMessage(markError)}` };
+    }
     return { ...none, outcome: 'failed', attempts: reference.attempts, error: toMessage(error) };
   }
 
@@ -182,6 +193,6 @@ export async function runPlanWeeklyBrief({ now, dryRun, env = process.env, deps:
   return {
     ...result,
     ...delivery,
-    success: delivery.outcome !== 'failed' && delivery.outcome !== 'sent-unrecorded',
+    success: delivery.outcome !== 'failed' && delivery.outcome !== 'failed-unrecorded' && delivery.outcome !== 'sent-unrecorded',
   };
 }

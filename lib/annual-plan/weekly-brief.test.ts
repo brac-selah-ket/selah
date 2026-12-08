@@ -74,6 +74,56 @@ describe('renderWeeklyBrief', () => {
     expect(brief.items.find((item) => item.line.includes('신입생환영회'))?.rowIds).toEqual(['r2', 'r3']);
   });
 
+  test('rows without a title, or memos sharing a title, are never merged away', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'm1', 월: '1월', 주차: '1주', 구분: '메모', 메모: '찬양팀 일정 확인' },
+        { id: 'm2', 월: '1월', 주차: '1주', 구분: '메모', 메모: '광고 촬영 준비' },
+        { id: 'n1', 월: '1월', 주차: '1주', 구분: '활동', 비고: '장소 미정 확인 필요' },
+        { id: 'm3', 월: '1월', 주차: '1주', 구분: '메모', 제목: '광고', 메모: 'A안' },
+        { id: 'm4', 월: '1월', 주차: '1주', 구분: '메모', 제목: '광고', 메모: 'B안' },
+      ]),
+    );
+    const { items, text } = briefFor('2027-01-03', [...ROWS.filter((row) => row.id === 'r1'), ...rows]);
+    expect(text!.split('\n').slice(2)).toEqual([
+      '· 메모: 찬양팀 일정 확인',
+      '· 메모: 광고 촬영 준비',
+      '· 메모: 광고 / A안',
+      '· 메모: 광고 / B안',
+      '· 장소 미정 확인 필요 (확인 필요)',
+    ]);
+    expect(items.map((item) => item.rowIds)).toEqual([['r1'], ['m1'], ['m2'], ['m3'], ['m4'], ['n1']]);
+  });
+
+  test('a service and an activity with the same text are both listed, each with its own note', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'w', 월: '1월', 주차: '1주', 구분: '예배', 제목: '성찬예배', 시작일: '2027-01-03', 원본행: '20' },
+        { id: 'a', 월: '1월', 주차: '1주', 구분: '활동', 제목: '성찬예배', 시작일: '2027-01-03', 비고: '확인 필요(시간)', 원본행: '20' },
+      ]),
+    );
+    expect(briefFor('2027-01-03', rows).text!.split('\n').slice(1)).toEqual(['· 주일 예배: 성찬예배', '· 1/3(일) 성찬예배 (확인 필요)']);
+  });
+
+  test('a copy with a different note, or from another source line, is not merged', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'a', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '20' },
+        { id: 'b', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '20', 비고: '확인 필요' },
+        { id: 'c', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '21' },
+        { id: 'd', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '20' },
+      ]),
+    );
+    expect(briefFor('2027-01-03', rows).items.map((item) => item.rowIds)).toEqual([['a', 'd'], ['b'], ['c']]);
+  });
+
+  test('a long line is cut without splitting an emoji', () => {
+    const rows = parsePlanSheet(sheet([{ id: 'e', 구분: '활동', 제목: `${'가'.repeat(289)}🎉🎉`, 시작일: '2027-01-02' }]));
+    const line = briefFor('2027-01-03', rows).items[0].line;
+    expect(line.length).toBeLessThanOrEqual(300);
+    expect(line.endsWith('가…')).toBe(true);
+  });
+
   test('a service without a sermon is written as it is', () => {
     expect(briefFor('2027-01-31').text).toContain('· 주일 예배: 청년예배 없음 (연합예배)');
   });
@@ -104,6 +154,7 @@ describe('renderWeeklyBrief', () => {
     const rest = Number(lines.at(-1)!.match(/^…외 (\d+)건$/)![1]);
     expect(lines.length - 2 + rest).toBe(items.length);
     expect(fitMessage('h', ['a', 'b'], 100)).toBe('h\na\nb');
+    expect(fitMessage('h', ['aaaa', 'bbbb'], 6)).toBe('h\n…외 2건');
   });
 });
 
@@ -232,6 +283,17 @@ describe('runPlanWeeklyBrief', () => {
     const retry = deps({}, memory);
     const second = await runPlanWeeklyBrief({ now: new Date('2026-12-26T13:00:00Z'), dryRun: false, env: ENV, deps: retry.all });
     expect(second).toMatchObject({ success: true, outcome: 'sent', attempts: 2 });
+  });
+
+  test('a failed send whose failure cannot be recorded says so, and the row stays pending', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const memory = memoryStore();
+    const markFailed = vi.fn(async () => { throw new Error('turso down'); });
+    const d = deps({ send: vi.fn(async () => { throw new Error('timeout'); }), store: { ...memory.store, markFailed } }, memory);
+
+    const result = await runPlanWeeklyBrief({ now: SAT_2026_12_26, dryRun: false, env: ENV, deps: d.all });
+    expect(result).toMatchObject({ success: false, outcome: 'failed-unrecorded', attempts: 1, error: 'timeout; turso down' });
+    expect(memory.records.get(KEY)?.status).toBe('pending');
   });
 
   test('a DB failure fails the run without sending', async () => {

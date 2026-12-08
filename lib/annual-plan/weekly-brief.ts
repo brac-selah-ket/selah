@@ -85,27 +85,32 @@ function compareRows(a: PlanRow, b: PlanRow): number {
   return a.id.localeCompare(b.id, 'en', { numeric: true });
 }
 
+/** Cuts at LINE_LIMIT without splitting a surrogate pair (an emoji) in half. */
 function clampLine(line: string): string {
-  return line.length <= LINE_LIMIT ? line : `${line.slice(0, LINE_LIMIT - 1)}…`;
+  if (line.length <= LINE_LIMIT) return line;
+  const cut = line.slice(0, LINE_LIMIT - 1);
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
 }
 
 /** Keeps as many lines as fit under the limit and counts the rest as `…외 N건`. */
 export function fitMessage(header: string, lines: readonly string[], limit = BRIEF_MESSAGE_LIMIT): string {
   const full = [header, ...lines].join('\n');
   if (full.length <= limit) return full;
-  for (let kept = lines.length - 1; kept >= 0; kept -= 1) {
+  for (let kept = lines.length - 1; kept > 0; kept -= 1) {
     const text = [header, ...lines.slice(0, kept), `…외 ${lines.length - kept}건`].join('\n');
     if (text.length <= limit) return text;
   }
-  return header.slice(0, limit);
+  // Every line is clamped to LINE_LIMIT, so the header and one line always fit; this is only reached in tests with a tiny limit.
+  return [header, `…외 ${lines.length}건`].join('\n');
 }
 
 /**
  * Every plan entry in `week`, whether or not it has a reminder: the week's
  * 예배 row by 월/주차, then every other row by plan.ts's week rule (dated rows
  * by overlap, month-precision rows only in the week they start, undated rows
- * by 월/주차). Records with the same title and dates — one source line split
- * into several rows — show once.
+ * by 월/주차). Only true copies show once: rows of the same 구분 from the same
+ * 원본행 that render the same line. A row without a title (a 메모 or 비고 alone)
+ * never merges with another row.
  */
 export function renderWeeklyBrief(rows: readonly PlanRow[], week: PlanWeek): WeeklyBrief {
   const worship = selectWorshipRows(rows, week.sunday);
@@ -113,12 +118,15 @@ export function renderWeeklyBrief(rows: readonly PlanRow[], week: PlanWeek): Wee
     .filter((row) => row.category !== '예배' && rowFallsInWeek(row, week))
     .sort(compareRows);
 
-  const groups = new Map<string, { rows: PlanRow[]; text: string }>();
+  const groups = new Map<string, BriefItem>();
   const add = (row: PlanRow, text: string) => {
-    const key = `${safeText(row.title)}\u0000${row.startDate ?? ''}\u0000${row.endDate ?? ''}`;
+    // The line is built from this row alone, so `(확인 필요)` is this row's own note.
+    const line = clampLine(neutralizeMassMentions(`· ${text}${row.note.includes(UNRESOLVED_NOTE) ? ' (확인 필요)' : ''}`));
+    const origin = row.title && row.sourceRow ? `src:${row.sourceRow}` : `id:${row.id}`;
+    const key = [row.category, origin, line].join('\u0000');
     const group = groups.get(key);
-    if (group) group.rows.push(row);
-    else groups.set(key, { rows: [row], text });
+    if (group) group.rowIds.push(row.id);
+    else groups.set(key, { rowIds: [row.id], line });
   };
   worship.forEach((row) => add(row, `주일 예배: ${worshipText(row)}`));
   others.forEach((row) => {
@@ -126,13 +134,7 @@ export function renderWeeklyBrief(rows: readonly PlanRow[], week: PlanWeek): Wee
     add(row, `${label ? `${label} ` : ''}${entryText(row)}`);
   });
 
-  const items = [...groups.values()].map(({ rows: grouped, text }): BriefItem => {
-    const unresolved = grouped.some((row) => row.note.includes(UNRESOLVED_NOTE));
-    return {
-      rowIds: grouped.map((row) => row.id),
-      line: clampLine(neutralizeMassMentions(`· ${text}${unresolved ? ' (확인 필요)' : ''}`)),
-    };
-  });
+  const items = [...groups.values()];
 
   if (items.length === 0) return { week, items, text: null };
   const header = `📅 다음 주 일정 (${shortDate(week.monday)} ~ ${shortDate(week.sunday)})`;
