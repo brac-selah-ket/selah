@@ -95,26 +95,70 @@ describe('renderWeeklyBrief', () => {
     expect(items.map((item) => item.rowIds)).toEqual([['r1'], ['m1'], ['m2'], ['m3'], ['m4'], ['n1']]);
   });
 
-  test('a service and an activity with the same text are both listed, each with its own note', () => {
+  test('A: a service and its activity copy from one source line are one line, the service\'s', () => {
     const rows = parsePlanSheet(
       sheet([
         { id: 'w', 월: '1월', 주차: '1주', 구분: '예배', 제목: '성찬예배', 시작일: '2027-01-03', 원본행: '20' },
-        { id: 'a', 월: '1월', 주차: '1주', 구분: '활동', 제목: '성찬예배', 시작일: '2027-01-03', 비고: '확인 필요(시간)', 원본행: '20' },
+        { id: 'a', 월: '1월', 주차: '1주', 구분: '활동', 제목: '성찬예배', 시작일: '2027-01-03', 원본행: '20', 리마인드: 'D-1', '발송시각(KST)': '2027-01-02 20:00' },
       ]),
     );
-    expect(briefFor('2027-01-03', rows).text!.split('\n').slice(1)).toEqual(['· 주일 예배: 성찬예배', '· 1/3(일) 성찬예배 (확인 필요)']);
+    const brief = briefFor('2027-01-03', rows);
+    expect(brief.text!.split('\n').slice(1)).toEqual(['· 주일 예배: 성찬예배']);
+    expect(brief.items.map((item) => item.rowIds)).toEqual([['w', 'a']]);
   });
 
-  test('a copy with a different note, or from another source line, is not merged', () => {
+  test('B: copies where only one has a 비고 are one line marked (확인 필요)', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'a', 구분: '활동', 제목: '신입생환영회', 시작일: '2027-01-03', 원본행: '12' },
+        { id: 'b', 구분: '활동', 제목: '신입생환영회', 시작일: '2027-01-03', 원본행: '12', 비고: '확인 필요(장소)' },
+      ]),
+    );
+    expect(briefFor('2027-01-03', rows).text!.split('\n').slice(1)).toEqual(['· 1/3(일) 신입생환영회 (확인 필요)']);
+  });
+
+  test('C: without 원본행, rows rendering exactly the same line are one line', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'a', 구분: '활동', 제목: '신입생환영회', 시작일: '2027-01-03' },
+        { id: 'b', 구분: '활동', 제목: '신입생환영회', 시작일: '2027-01-03' },
+        { id: 'c', 구분: '활동', 제목: '신입생환영회', 시작일: '2027-01-03', 비고: '확인 필요' },
+      ]),
+    );
+    expect(briefFor('2027-01-03', rows).items.map((item) => item.rowIds)).toEqual([['a', 'b'], ['c']]);
+  });
+
+  test('the same title from another source line, or on other dates, stays separate', () => {
     const rows = parsePlanSheet(
       sheet([
         { id: 'a', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '20' },
-        { id: 'b', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '20', 비고: '확인 필요' },
-        { id: 'c', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '21' },
-        { id: 'd', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '20' },
+        { id: 'b', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-02', 원본행: '21' },
+        { id: 'c', 구분: '활동', 제목: '체육대회', 시작일: '2027-01-03', 원본행: '20' },
       ]),
     );
-    expect(briefFor('2027-01-03', rows).items.map((item) => item.rowIds)).toEqual([['a', 'd'], ['b'], ['c']]);
+    expect(briefFor('2027-01-03', rows).items.map((item) => item.rowIds)).toEqual([['a'], ['b'], ['c']]);
+  });
+
+  test('two memos under one title from one source line stay two lines', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'm3', 월: '1월', 주차: '1주', 구분: '메모', 제목: '광고', 메모: 'A안', 원본행: '60' },
+        { id: 'm4', 월: '1월', 주차: '1주', 구분: '메모', 제목: '광고', 메모: 'B안', 원본행: '60' },
+      ]),
+    );
+    expect(briefFor('2027-01-03', rows).text!.split('\n').slice(1)).toEqual(['· 메모: 광고 / A안', '· 메모: 광고 / B안']);
+  });
+
+  test('untitled copies from one source line merge; without 원본행 they never do', () => {
+    const rows = parsePlanSheet(
+      sheet([
+        { id: 'm1', 월: '1월', 주차: '1주', 구분: '메모', 메모: '찬양팀 일정 확인', 원본행: '50' },
+        { id: 'm2', 월: '1월', 주차: '1주', 구분: '메모', 메모: '찬양팀 일정 확인', 원본행: '50' },
+        { id: 'm3', 월: '1월', 주차: '1주', 구분: '메모', 메모: '찬양팀 일정 확인' },
+        { id: 'm4', 월: '1월', 주차: '1주', 구분: '메모', 메모: '찬양팀 일정 확인' },
+      ]),
+    );
+    expect(briefFor('2027-01-03', rows).items.map((item) => item.rowIds)).toEqual([['m1', 'm2'], ['m3'], ['m4']]);
   });
 
   test('a long line is cut without splitting an emoji', () => {

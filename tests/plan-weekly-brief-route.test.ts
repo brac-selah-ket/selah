@@ -43,6 +43,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -72,12 +73,14 @@ test('dryRun with ?now renders the brief and touches neither Discord nor the DB'
 });
 
 test('?now is ignored outside a dry run', async () => {
-  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2027-01-02T11:00:00Z'));
   state.store.get.mockResolvedValue(null);
   const body = await (await GET(cron('?now=2026-12-26T11:00:00Z'))).json();
 
-  expect(body.data.dryRun).toBe(false);
-  expect(body.data.now).not.toBe('2026-12-26 20:00');
+  expect(body.data).toMatchObject({ dryRun: false, now: '2027-01-02 20:00', week: { monday: '2027-01-04', sunday: '2027-01-10' } });
+  expect(body.data.skipReason).toBe('no-items');
+  expect(state.sendChannelMessage).not.toHaveBeenCalled();
 });
 
 test('an invalid ?now in a dry run is a 400', async () => {

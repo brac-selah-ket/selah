@@ -108,9 +108,15 @@ export function fitMessage(header: string, lines: readonly string[], limit = BRI
  * Every plan entry in `week`, whether or not it has a reminder: the week's
  * 예배 row by 월/주차, then every other row by plan.ts's week rule (dated rows
  * by overlap, month-precision rows only in the week they start, undated rows
- * by 월/주차). Only true copies show once: rows of the same 구분 from the same
- * 원본행 that render the same line. A row without a title (a 메모 or 비고 alone)
- * never merges with another row.
+ * by 월/주차). Copies of one source line show once:
+ * - a titled row merges by 원본행 + 제목 + 시작일 + 종료일, whatever its 구분 or
+ *   비고, so a service and its activity copy are one line (a 메모 row also keys
+ *   on its 메모 text, which is what it shows);
+ * - without 원본행, only rows rendering exactly the same line merge;
+ * - an untitled row (a 메모 or 비고 alone) merges only with a row of the same
+ *   원본행 rendering the same line, and never without 원본행.
+ * The merged line is the service's when the group has one, and carries
+ * `(확인 필요)` when any row in it does.
  */
 export function renderWeeklyBrief(rows: readonly PlanRow[], week: PlanWeek): WeeklyBrief {
   const worship = selectWorshipRows(rows, week.sunday);
@@ -118,23 +124,43 @@ export function renderWeeklyBrief(rows: readonly PlanRow[], week: PlanWeek): Wee
     .filter((row) => row.category !== '예배' && rowFallsInWeek(row, week))
     .sort(compareRows);
 
-  const groups = new Map<string, BriefItem>();
-  const add = (row: PlanRow, text: string) => {
-    // The line is built from this row alone, so `(확인 필요)` is this row's own note.
-    const line = clampLine(neutralizeMassMentions(`· ${text}${row.note.includes(UNRESOLVED_NOTE) ? ' (확인 필요)' : ''}`));
-    const origin = row.title && row.sourceRow ? `src:${row.sourceRow}` : `id:${row.id}`;
-    const key = [row.category, origin, line].join('\u0000');
+  interface Group {
+    rowIds: string[];
+    text: string;
+    isWorship: boolean;
+    unresolved: boolean;
+  }
+  const groups = new Map<string, Group>();
+  const add = (row: PlanRow, text: string, isWorship: boolean) => {
+    const unresolved = row.note.includes(UNRESOLVED_NOTE);
+    const rendered = `${text}${unresolved ? '\u0000?' : ''}`;
+    const key = row.title && row.sourceRow
+      ? // A 메모 row's text is its 메모 column, so two memos under one title are two entries, not copies.
+        ['copy', row.sourceRow, safeText(row.title), row.startDate ?? '', row.endDate ?? '', row.category === '메모' ? `memo:${row.memo}` : ''].join('\u0000')
+      : row.title
+        ? ['line', rendered].join('\u0000')
+        : row.sourceRow
+          ? ['untitled', row.sourceRow, rendered].join('\u0000')
+          : ['id', row.id].join('\u0000');
     const group = groups.get(key);
-    if (group) group.rowIds.push(row.id);
-    else groups.set(key, { rowIds: [row.id], line });
+    if (!group) {
+      groups.set(key, { rowIds: [row.id], text, isWorship, unresolved });
+      return;
+    }
+    group.rowIds.push(row.id);
+    group.unresolved ||= unresolved;
+    if (isWorship && !group.isWorship) Object.assign(group, { text, isWorship });
   };
-  worship.forEach((row) => add(row, `주일 예배: ${worshipText(row)}`));
+  worship.forEach((row) => add(row, `주일 예배: ${worshipText(row)}`, true));
   others.forEach((row) => {
     const label = briefDateLabel(row);
-    add(row, `${label ? `${label} ` : ''}${entryText(row)}`);
+    add(row, `${label ? `${label} ` : ''}${entryText(row)}`, false);
   });
 
-  const items = [...groups.values()];
+  const items = [...groups.values()].map(({ rowIds, text, unresolved }): BriefItem => ({
+    rowIds,
+    line: clampLine(neutralizeMassMentions(`· ${text}${unresolved ? ' (확인 필요)' : ''}`)),
+  }));
 
   if (items.length === 0) return { week, items, text: null };
   const header = `📅 다음 주 일정 (${shortDate(week.monday)} ~ ${shortDate(week.sunday)})`;
