@@ -438,19 +438,15 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
   const weekRows = plan.rows.filter((row) =>
     row.category === '예배' ? worshipRows.includes(row) : rowFallsInWeek(row, thisWeek),
   );
+  // Sheet memos are information, not problems: they get their own 메모 section and
+  // keep the comment ✅. One memo pasted onto several rows shows once.
+  const memos = new Set<string>();
   for (const row of weekRows) {
-    const items: string[] = [];
-    if (row.category === '메모') {
-      const text = [row.title, row.memo].filter(Boolean).join(' / ');
-      if (text) items.push(`메모: ${safeText(text)}`);
-    } else if (row.memo) {
-      items.push(`${safeText(row.title)} 메모: ${safeText(row.memo)}`);
-    }
-    if (row.note.includes('확인 필요')) items.push(`${safeText(row.title || row.category)}: ${safeText(row.note)}`);
-    if (items.length > 0) {
-      checks.push(...items);
-      matched.add(row.id);
-    }
+    const memo = row.category === '메모' ? [row.title, row.memo].filter(Boolean).join(' / ') : row.memo;
+    const unresolved = row.note.includes('확인 필요');
+    if (memo) memos.add(safeText(memo).trim());
+    if (unresolved) checks.push(`${safeText(row.title || row.category)}: ${safeText(row.note)}`);
+    if (memo || unresolved) matched.add(row.id);
   }
 
   const activityLine = (row: PlanRow) => {
@@ -463,6 +459,7 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
   if (specials.size > 0) lines.push('특이사항:', ...[...specials].map((item) => `- ${item}`));
   if (thisActivities.length > 0) lines.push('이번 주 활동:', ...thisActivities.map(activityLine));
   if (nextActivities.length > 0) lines.push('다음 주 활동(광고 후보):', ...nextActivities.map(activityLine));
+  if (memos.size > 0) lines.push('메모:', ...[...memos].map((item) => `- ${item}`));
   if (checks.length > 0) lines.push('확인 필요:', ...checks.map((item) => `- ${item}`));
   if (lines.length === 1) lines.push('이번 주는 특이사항이 없어요.');
 

@@ -71,7 +71,7 @@ test('a new thread gets the plan template and comment right after it is created'
   expect(body.data.prefill).toMatchObject({ template: 'sent', comment: 'sent', planError: null, error: null });
   expect(fake.botMessages('new-thread').map((message) => message.content.split('\n')[0])).toEqual([
     '말씀: 마 16:13-19',
-    '❓ 연간계획 2027년 1월 1주 (1/3 주일)',
+    '✅ 연간계획 2027년 1월 1주 (1/3 주일)',
   ]);
 });
 
@@ -161,7 +161,7 @@ test('dry run previews the prefill without sending anything', async () => {
     template: '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들',
     planError: null,
   });
-  expect(body.data.prefillPreview.comment).toMatch(/^❓ 연간계획/);
+  expect(body.data.prefillPreview.comment).toMatch(/^✅ 연간계획/);
   expect(body.data.prefillPreview.matchedRowIds).toContain('w-0103');
 });
 

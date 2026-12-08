@@ -80,12 +80,13 @@ test('a normal week gets a template and a ✅ comment with specials and activiti
   const preview = rendered('2027-01-03', plan, noHuman);
 
   assert.equal(preview.template, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
-  // The memo row of the week makes it ❓.
-  assert.ok(preview.comment.startsWith('❓ 연간계획 2027년 1월 1주 (1/3 주일)'), preview.comment);
+  // A memo row is information, not a problem: the comment stays ✅.
+  assert.ok(preview.comment.startsWith('✅ 연간계획 2027년 1월 1주 (1/3 주일)'), preview.comment);
   assert.match(preview.comment, /- 성찬: 성찬예배/);
   assert.match(preview.comment, /이번 주 활동:\n- 성찬예배 \(1\/3\)\n- 송구영신 특별새벽기도 \(12\/28~12\/31\)/);
   assert.match(preview.comment, /다음 주 활동\(광고 후보\):\n- 1-2부 전체기도회 \(1\/8\)\n- 신년 광고 촬영/);
-  assert.match(preview.comment, /확인 필요:\n- 메모: 찬양팀 일정 다시 확인$/);
+  assert.match(preview.comment, /\n메모:\n- 찬양팀 일정 다시 확인$/);
+  assert.doesNotMatch(preview.comment, /확인 필요:/);
   assert.deepEqual(preview.matchedRowIds.sort(), ['a-0103', 'a-dawn', 'a-nodate', 'a-prayer', 'm-0103', 'w-0103'].sort());
   assertParserIgnores(preview.comment);
 });
@@ -236,4 +237,77 @@ test('when the plan drops the sermon, an earlier bot template is kept and that i
   // A template kept only because people typed both keys is not worth asking about.
   const humanBoth = rendered('2027-01-03', plan, { human: { scripture: true, title: true }, hasTemplate: true, historyTruncated: false });
   assert.doesNotMatch(humanBoth.comment, /기존 말씀\/제목 템플릿/);
+});
+
+// ---------------------------------------------------------------- 메모 section
+
+const at = (name: string) => PLAN_VALUES[0].indexOf(name);
+function sheetRow(cells: Record<string, string>): string[] {
+  const row = PLAN_VALUES[0].map(() => '');
+  for (const [name, value] of Object.entries(cells)) row[at(name)] = value;
+  return row;
+}
+/** A one-week plan for 2027-01-03, with `extra` rows added. */
+function weekPlan(...extra: Record<string, string>[]): PlanLoad {
+  const base = { 월: '1월', 주차: '1주', 시작일: '2027-01-03', 날짜정밀도: 'day' };
+  return {
+    ok: true,
+    rows: parsePlanSheet([
+      PLAN_VALUES[0],
+      sheetRow({ ...base, id: 'w', 구분: '예배', 제목: '마 16:13-19\n“예수, 그리스도 하나님의 아들”' }),
+      ...extra.map((cells) => sheetRow({ ...base, ...cells })),
+    ]),
+  };
+}
+
+test('one memo pasted onto several rows shows once, in its own 메모 section', () => {
+  const memo = '* 28년도 해외선교 일정 : 1월 중';
+  const plan2 = weekPlan(
+    { id: 'a1', 구분: '활동', 제목: '신년 기도회', 메모: memo },
+    { id: 'a2', 구분: '활동', 제목: '신년 교제', 메모: `  ${memo}  ` },
+  );
+  // The service row carries the same memo, as copies of one source line do.
+  const rows = plan2.ok ? plan2.rows.map((row) => (row.id === 'w' ? { ...row, memo } : row)) : [];
+  const preview = rendered('2027-01-03', { ok: true, rows }, noHuman);
+
+  assert.ok(preview.comment.startsWith('✅ 연간계획 2027년 1월 1주 (1/3 주일)'), preview.comment);
+  assert.equal(preview.comment.split(memo).length - 1, 1, preview.comment);
+  assert.match(preview.comment, /이번 주 활동:\n- 신년 기도회 \(1\/3\)\n- 신년 교제 \(1\/3\)\n메모:\n- \* 28년도 해외선교 일정 : 1월 중$/);
+  assert.doesNotMatch(preview.comment, /확인 필요/);
+  assert.deepEqual(preview.matchedRowIds.sort(), ['a1', 'a2', 'w']);
+  assertParserIgnores(preview.comment);
+});
+
+test('a 비고 확인 필요 or a format problem makes it ❓, with memos kept apart and first', () => {
+  const flagged = rendered(
+    '2027-01-03',
+    weekPlan(
+      { id: 'a1', 구분: '활동', 제목: '수련회 장소 답사', 메모: '버스 대절 견적', 비고: '확인 필요(날짜 미정)' },
+      { id: 'm1', 구분: '메모', 제목: '광고', 메모: '수련회 신청 마감' },
+    ),
+    noHuman,
+  );
+  assert.ok(flagged.comment.startsWith('❓ 연간계획'), flagged.comment);
+  assert.match(
+    flagged.comment,
+    /\n메모:\n- 버스 대절 견적\n- 광고 \/ 수련회 신청 마감\n확인 필요:\n- 수련회 장소 답사: 확인 필요\(날짜 미정\)$/,
+  );
+  assert.deepEqual(flagged.matchedRowIds.sort(), ['a1', 'm1', 'w']);
+  assertParserIgnores(flagged.comment);
+
+  // No worship row is a format problem; the memo still goes to 메모, not 확인 필요.
+  const noWorship = parsePlanSheet([
+    PLAN_VALUES[0],
+    sheetRow({ id: 'a1', 월: '1월', 주차: '1주', 시작일: '2027-01-03', 날짜정밀도: 'day', 구분: '활동', 제목: '신년 기도회', 메모: '장소 미정' }),
+  ]);
+  const missing = rendered('2027-01-03', { ok: true, rows: noWorship }, noHuman);
+  assert.ok(missing.comment.startsWith('❓ 연간계획'), missing.comment);
+  assert.match(missing.comment, /\n메모:\n- 장소 미정\n확인 필요:\n- 이번 주 예배 행이 연간계획에 없어요\.$/);
+});
+
+test('a plain 비고 without 확인 필요 is not shown, and no memo means no 메모 section', () => {
+  const preview = rendered('2027-01-03', weekPlan({ id: 'a1', 구분: '활동', 제목: '가을 캠프', 비고: '신청자' }), noHuman);
+  assert.ok(preview.comment.startsWith('✅ 연간계획'), preview.comment);
+  assert.doesNotMatch(preview.comment, /메모:|확인 필요|신청자/);
+  assertParserIgnores(preview.comment);
 });
