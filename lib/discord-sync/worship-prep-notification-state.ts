@@ -1,4 +1,4 @@
-import { and, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, like, lt, lte, or, type SQL } from 'drizzle-orm';
 
 import { getTursoDb } from '@/lib/db/turso';
 import { dateToDbText, dbTextToDate } from '@/lib/db/time';
@@ -55,6 +55,39 @@ export interface WorshipPrepNotificationStateStore {
   markFailed(claim: WorshipPrepNotificationClaimReference, now: Date): Promise<void>;
 }
 
+export interface UndeliveredNotificationQuery {
+  /** Types starting with this, e.g. `plan_reminder:` (matched with SQL LIKE). */
+  typePrefix: string;
+  /** Exact types, e.g. `plan_weekly_brief`. */
+  types: readonly string[];
+  /** A `pending` row whose last attempt is strictly before this counts as undelivered. */
+  staleBefore: Date;
+}
+
+/** Read-only: finds rows that never reached `sent`. Kept off the state store so its fakes stay small. */
+export interface UndeliveredNotificationReader {
+  listUndelivered(query: UndeliveredNotificationQuery): Promise<WorshipPrepNotificationRecord[]>;
+}
+
+/**
+ * `failed` rows, and `pending` rows older than `staleBefore` (or with no
+ * attempt time). `last_attempt_at` is `toISOString()` text, so the cutoff is
+ * bound as ISO text too. SQLite's `datetime('now', ...)` writes
+ * `yyyy-mm-dd hh:mm:ss` with a space, which sorts before every `...T...` of
+ * the same day, so a pending row from earlier that day would never count as stale.
+ */
+export function undeliveredNotificationFilter({ typePrefix, types, staleBefore }: UndeliveredNotificationQuery): SQL {
+  const table = worshipPrepNotifications;
+  const typeMatch = types.length > 0 ? or(like(table.type, `${typePrefix}%`), inArray(table.type, [...types]))! : like(table.type, `${typePrefix}%`);
+  return and(
+    typeMatch,
+    or(
+      eq(table.status, 'failed'),
+      and(eq(table.status, 'pending'), or(isNull(table.lastAttemptAt), lt(table.lastAttemptAt, dateToDbText(staleBefore)))),
+    ),
+  )!;
+}
+
 type TursoNotification = typeof worshipPrepNotifications.$inferSelect;
 
 export function getNotificationClaimSkipReason(
@@ -105,7 +138,12 @@ function serializeNotificationRecord(record: WorshipPrepNotificationRecord): Tur
   };
 }
 
-export const tursoNotificationStore: WorshipPrepNotificationStateStore = {
+export const tursoNotificationStore: WorshipPrepNotificationStateStore & UndeliveredNotificationReader = {
+  async listUndelivered(query) {
+    const rows = await getTursoDb().select().from(worshipPrepNotifications).where(undeliveredNotificationFilter(query));
+    return rows.map(mapTursoRecord);
+  },
+
   async get(sundayDate, type) {
     const rows = await getTursoDb()
       .select()

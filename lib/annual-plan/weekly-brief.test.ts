@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { PlanReadError, parsePlanSheet, planWeekOf, type PlanLoad } from '@/lib/annual-plan/plan';
 import { runPlanWeeklyBrief, type BriefRunDeps } from '@/lib/annual-plan/send-weekly-brief';
+import { DiscordHttpError } from '@/lib/discord-sync/discord-errors';
 import { BRIEF_MESSAGE_LIMIT, PLAN_WEEKLY_BRIEF_TYPE, briefWeekFor, fitMessage, renderWeeklyBrief } from '@/lib/annual-plan/weekly-brief';
 import type {
   WorshipPrepNotificationRecord,
@@ -11,6 +12,7 @@ import type {
 
 const fetchWithTimeout = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/http/fetch-with-timeout', () => ({ fetchWithTimeout }));
+const { FetchTimeoutError } = await vi.importActual<typeof import('@/lib/http/fetch-with-timeout')>('@/lib/http/fetch-with-timeout');
 
 const HEADER = ['id', '월', '주차', '구분', '제목', '시작일', '종료일', '날짜정밀도', '비고', '메모', '원본행', '리마인드', '발송시각(KST)'];
 
@@ -318,7 +320,7 @@ describe('runPlanWeeklyBrief', () => {
   test('a failed send is recorded failed, and a manual rerun sends it', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const memory = memoryStore();
-    const failing = deps({ send: vi.fn(async () => { throw new Error('403 Missing Access'); }) }, memory);
+    const failing = deps({ send: vi.fn(async () => { throw new DiscordHttpError('403 Missing Access', 403); }) }, memory);
 
     const first = await runPlanWeeklyBrief({ now: SAT_2026_12_26, dryRun: false, env: ENV, deps: failing.all });
     expect(first).toMatchObject({ success: false, outcome: 'failed', attempts: 1, error: '403 Missing Access' });
@@ -333,11 +335,46 @@ describe('runPlanWeeklyBrief', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const memory = memoryStore();
     const markFailed = vi.fn(async () => { throw new Error('turso down'); });
-    const d = deps({ send: vi.fn(async () => { throw new Error('timeout'); }), store: { ...memory.store, markFailed } }, memory);
+    const d = deps({ send: vi.fn(async () => { throw new DiscordHttpError('500', 500); }), store: { ...memory.store, markFailed } }, memory);
 
     const result = await runPlanWeeklyBrief({ now: SAT_2026_12_26, dryRun: false, env: ENV, deps: d.all });
-    expect(result).toMatchObject({ success: false, outcome: 'failed-unrecorded', attempts: 1, error: 'timeout; turso down' });
+    expect(result).toMatchObject({ success: false, outcome: 'failed-unrecorded', attempts: 1, error: '500; turso down' });
     expect(memory.records.get(KEY)?.status).toBe('pending');
+  });
+
+  test('a send that timed out stays pending as unknown-send, and a rerun does not send it again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('DISCORD_BOT_TOKEN', 'fake-token-for-test');
+    fetchWithTimeout.mockRejectedValue(new FetchTimeoutError('Send channel message', 10000, 1));
+    const memory = memoryStore();
+    const loadPlan = vi.fn(async (): Promise<PlanLoad> => ({ ok: true, rows: ROWS }));
+
+    const first = await runPlanWeeklyBrief({ now: SAT_2026_12_26, dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+    expect(first).toMatchObject({ success: false, outcome: 'unknown-send', attempts: 1 });
+    expect(memory.records.get(KEY)?.status).toBe('pending');
+    expect(memory.writes).toEqual(['insert']);
+
+    fetchWithTimeout.mockClear();
+    const second = await runPlanWeeklyBrief({ now: new Date('2026-12-26T13:00:00Z'), dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+    expect(fetchWithTimeout).not.toHaveBeenCalled();
+    expect(second.outcome).toBe('pending');
+  });
+
+  test('a 4xx or 5xx answer from Discord is failed, and a rerun sends it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('DISCORD_BOT_TOKEN', 'fake-token-for-test');
+    const loadPlan = vi.fn(async (): Promise<PlanLoad> => ({ ok: true, rows: ROWS }));
+    for (const status of [429, 503]) {
+      const memory = memoryStore();
+      fetchWithTimeout.mockResolvedValueOnce(new Response('nope', { status }));
+      const first = await runPlanWeeklyBrief({ now: SAT_2026_12_26, dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+      expect(first).toMatchObject({ success: false, outcome: 'failed' });
+      expect(memory.records.get(KEY)?.status).toBe('failed');
+
+      fetchWithTimeout.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'm2' }), { status: 200 }));
+      const retry = await runPlanWeeklyBrief({ now: new Date('2026-12-26T13:00:00Z'), dryRun: false, env: ENV, deps: { loadPlan, store: memory.store } });
+      expect(retry).toMatchObject({ success: true, outcome: 'sent', attempts: 2, messageId: 'm2' });
+    }
   });
 
   test('a DB failure fails the run without sending', async () => {

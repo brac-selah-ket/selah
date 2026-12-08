@@ -3,6 +3,7 @@ import { planYear, type PlanLoad, type PlanReadErrorKind } from '@/lib/annual-pl
 import { toKstText, toYYMMDD } from '@/lib/annual-plan/reminders';
 import { PLAN_WEEKLY_BRIEF_TYPE, briefWeekFor, renderWeeklyBrief } from '@/lib/annual-plan/weekly-brief';
 import { sendChannelMessage } from '@/lib/discord-sync/discord-client';
+import { isDiscordRefusal } from '@/lib/discord-sync/discord-errors';
 import {
   claimWorshipPrepNotificationWithStore,
   markWorshipPrepNotificationFailedWithStore,
@@ -26,6 +27,11 @@ export type BriefOutcome =
    * manual rerun skips it. Someone has to set the row to `failed` (or delete it) first.
    */
   | 'failed-unrecorded'
+  /**
+   * The send timed out or the connection dropped, so Discord may have posted it.
+   * The row stays `pending`, a rerun skips it, and the ops alert reports it after an hour.
+   */
+  | 'unknown-send'
   | 'already-sent'
   /** An earlier run claimed it and never recorded the result. It may have gone out, so it is not sent again. */
   | 'pending'
@@ -81,8 +87,9 @@ type Delivery = Pick<BriefRunResult, 'outcome' | 'messageId' | 'attempts' | 'err
 
 /**
  * Same rules as the reminder cron: a `pending` row is skipped however old it
- * is (it may already be out), a failed send is recorded `failed`, and a send
- * whose `markSent` fails stays `pending` so nothing posts it twice. A `failed`
+ * is (it may already be out), a send Discord refused (4xx/5xx) is recorded
+ * `failed`, and a send that timed out or whose `markSent` fails stays `pending`
+ * so nothing posts it twice. A `failed`
  * row is claimed again by the next run, which for a weekly cron means a manual
  * call of the same URL.
  */
@@ -102,6 +109,10 @@ async function deliver(text: string, sundayDate: string, channelId: string, now:
   try {
     messageId = (await deps.send(channelId, text)).id;
   } catch (error) {
+    if (!isDiscordRefusal(error)) {
+      console.error(`${LOG_PREFIX} send outcome unknown`, sundayDate, toMessage(error));
+      return { ...none, outcome: 'unknown-send', attempts: reference.attempts, error: toMessage(error) };
+    }
     console.error(`${LOG_PREFIX} send failed`, sundayDate, toMessage(error));
     try {
       await markWorshipPrepNotificationFailedWithStore(deps.store, reference, now);
@@ -193,6 +204,6 @@ export async function runPlanWeeklyBrief({ now, dryRun, env = process.env, deps:
   return {
     ...result,
     ...delivery,
-    success: delivery.outcome !== 'failed' && delivery.outcome !== 'failed-unrecorded' && delivery.outcome !== 'sent-unrecorded',
+    success: !(['failed', 'failed-unrecorded', 'sent-unrecorded', 'unknown-send'] as const).some((bad) => delivery.outcome === bad),
   };
 }

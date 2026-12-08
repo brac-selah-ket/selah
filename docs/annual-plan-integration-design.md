@@ -2,7 +2,7 @@
 
 ## 범위
 
-기능 1(월요일 prefill)과 기능 2(기존 스레드 + `/연간계획반영`)는 PR #61, 기능 3(리마인드 크론)은 PR #62, 기능 4(주간 브리핑 크론)는 그다음 PR에서 구현했다. 5는 아래 설계 메모만 있다.
+기능 1(월요일 prefill)과 기능 2(기존 스레드 + `/연간계획반영`)는 PR #61, 기능 3(리마인드 크론)은 PR #62, 기능 4(주간 브리핑 크론)는 PR #63, 기능 5(운영 알림 크론)는 그다음 PR에서 구현했다.
 
 ## 읽는 곳
 
@@ -94,7 +94,7 @@
 
 ## 스키마
 
-운영 DB 스키마는 바꾸지 않았다. 1·2의 상태는 전부 디스코드 메시지에 있고, 3(리마인드)·4(주간 브리핑)는 기존 `worship_prep_notifications` 테이블에 행만 추가한다.
+운영 DB 스키마는 바꾸지 않았다. 1·2의 상태는 전부 디스코드 메시지에 있고, 3(리마인드)·4(주간 브리핑)·5(운영 알림)는 기존 `worship_prep_notifications` 테이블에 행만 추가한다. 5의 발송 실패 조회는 읽기 전용 쿼리(`listUndelivered`)다.
 
 ## 다음 단계 설계 메모
 
@@ -112,9 +112,10 @@
   - `sunday_date` = 대표 레코드의 기준 주일, 기존 `ppt_ready`와 같은 `YYMMDD`. 시작일이 있으면 그 날이 든 월~일 주의 주일(시작일이 주일이면 그 날), 없으면 연간계획 연도의 (월, 주차) 주일(주차 n = 7n-6..7n일 중 주일), 둘 다 안 되면 발송일이 든 주의 주일.
   - `thread_id` = 채널 id(`DISCORD_COMMUNITY_CHANNEL_ID`), `message_id` = 보낸 메시지 id.
   - `sent`면 건너뛴다. `pending`도 **나이와 무관하게** 건너뛴다(`ppt_ready`의 10분 stale 재claim을 쓰지 않음). 전송 뒤 `markSent` 전에 실행이 끊겼으면 이미 나갔을 수 있어서다. 공용 claim 헬퍼는 그대로 두고 이 크론의 사전 검사에서 막는다.
-- **실패 기록·재시도**: 디스코드 전송이 실패할 때만 `status=failed`로 남긴다. `attempts`·`last_attempt_at`은 claim 때 올라가 있다. 유예창 안의 다음 실행이 `failed`를 다시 잡아 보내고, `attempts >= 3`(`REMINDER_MAX_ATTEMPTS`)이면 더 시도하지 않는다.
+- **실패 기록·재시도**: 디스코드가 **거절이 확실한** 경우에만 `status=failed`로 남긴다. 거절이 확실한 경우는 4xx/5xx 응답(`DiscordHttpError`)과 봇 토큰이 없어 요청이 나가지 않은 경우(`DiscordConfigError`)다(`lib/discord-sync/discord-errors.ts`의 `isDiscordRefusal`). `attempts`·`last_attempt_at`은 claim 때 올라가 있다. 유예창 안의 다음 실행이 `failed`를 다시 잡아 보내고, `attempts >= 3`(`REMINDER_MAX_ATTEMPTS`)이면 더 시도하지 않는다.
+- **보냈는지 모르는 전송(`unknown-send`)**: 타임아웃(`fetchWithTimeout`이 던지는 `FetchTimeoutError`), 연결 끊김(`<label> failed: …` + `cause`), 2xx인데 본문을 못 읽은 경우는 디스코드가 이미 받았을 수 있다. 이때는 `failed`로 바꾸지 않고 `pending`으로 둔다. 응답 outcome은 `unknown-send`(`counts.unknown`, 500)이고, 다음 실행은 그 `pending`을 건너뛰어 중복 전송하지 않는다. 1시간이 지나면 5단계 운영 알림이 "발송 여부 불확실"로 #임원에 알린다.
 - **보냈지만 기록 실패**: 전송은 됐는데 `markSent`가 실패하면 `failed`로 바꾸지 않고 `pending`으로 둔다. 응답 outcome은 `sent-unrecorded`(`messageId` 포함), 다음 실행은 그 `pending`을 건너뛰어 다시 보내지 않는다.
-- **5단계 집계 조건**: `type LIKE 'plan_reminder:%' AND (status = 'failed' OR (status = 'pending' AND last_attempt_at < now - 1시간))`. 오래된 `pending`은 "나갔는지 모르는 리마인드"다.
+- **5단계 집계 조건**: `type LIKE 'plan_reminder:%' AND (status = 'failed' OR (status = 'pending' AND (last_attempt_at IS NULL OR last_attempt_at < :cutoff)))`, `:cutoff` = `new Date(now - 1시간).toISOString()`. `last_attempt_at`은 `dateToDbText`(= `toISOString()`, `2027-01-30T12:00:00.000Z`) 텍스트라 **ISO 문자열끼리** 비교한다. SQLite `datetime('now', '-1 hour')`(`2027-01-30 12:00:00`, 공백 구분)과 비교하면 같은 날의 ISO 값은 `T`가 공백보다 커서 늘 "늦다"로 나와 오래된 `pending`을 놓친다. 오래된 `pending`은 "나갔는지 모르는 리마인드"다(`unknown-send`, `sent-unrecorded`, 전송 중 실행이 끊긴 경우).
 - DB 자체가 실패해서(`get`·claim이 던짐) 행을 남기지 못한 실패는 크론 응답(500)·로그로만 확인된다. 응답은 `failed` 또는 `sent-unrecorded`가 하나라도 있으면 `success: false`(500).
 - **메시지**: 한 줄. `📅 내일 1/3(일) 신입생환영회`, `📅 오늘 …`, `📅 1/31(일)~2/5(금) 캄보디아 선교 — 7일 남았어요`. 시작일이 없으면 `📅 <제목> — 리마인드 D-3`. 제목은 `safeText`로 거르고 300자에서 자른다.
 - **멘션**: 기본 `allowed_mentions: { parse: [] }`. **큰 행사 D-1**만 `<@&DISCORD_PLAN_REMINDER_ROLE_ID>`를 앞에 붙이고 `allowed_mentions: { parse: [], roles: [id] }`로 보낸다(`sendChannelMessage`의 `roleIds` 옵션).
@@ -125,7 +126,7 @@
 - **dryRun**: `?dryRun=true`는 보낼 목록(대표 id, 원본행, 발송시각, type, sunday_date, 멘션 여부, 텍스트)만 돌려준다. 디스코드 전송·DB 읽기/쓰기 없음. `?now=<ISO>`는 dryRun에서만 기준 시각을 덮어쓴다.
 - 📣-공지사항·#임원에는 쓰지 않는다.
 - **알려진 한계**:
-  - 원칙: 리마인드는 **한 번 더 가는 것보다 한 번 빠지는 쪽**을 고른다. 그래서 전송 직후 실행이 끊기거나 기록이 실패한 건은 실제로 안 나갔어도 다시 보내지 않고, 5단계에서 사람이 확인한다.
+  - 원칙: 리마인드는 **한 번 더 가는 것보다 한 번 빠지는 쪽**을 고른다. 그래서 전송이 타임아웃 나거나, 전송 직후 실행이 끊기거나, 기록이 실패한 건은 실제로 안 나갔어도 다시 보내지 않고, 5단계 운영 알림을 보고 사람이 확인한다.
   - 실행 안의 그룹 키는 (원본행, 발송시각)이지만 실행 사이 dedupe 키는 (기준 주일, 대표 제목|시작일|오프셋 해시)다.
     - 시트에서 대표 제목·시작일·오프셋을 고치면 type이 바뀌어 같은 리마인드가 한 번 더 갈 수 있다(유예창 안일 때만). 대표 레코드가 바뀌는 경우(활동 행 추가/삭제)도 같다.
     - 반대로 원본행이 다른데 대표 제목·시작일·오프셋이 같으면 같은 type이 되어 한 건만 나간다.
@@ -149,27 +150,49 @@
 - **멘션**: 없음. `sendChannelMessage`를 역할 없이 불러 `allowed_mentions: { parse: [] }`, 본문의 `@everyone`/`@here`는 zero-width space로 무력화한다.
 - **dedupe**: `worship_prep_notifications`, `type = plan_weekly_brief`, `sunday_date` = 대상 주 주일의 `YYMMDD`(3단계와 같은 형식), `thread_id` = 채널 id, `message_id` = 보낸 메시지 id.
   - `sent`면 건너뛴다(`already-sent`). `pending`은 나이와 무관하게 건너뛴다(이미 나갔을 수 있음).
-  - 전송 실패는 `failed`로 남기고 응답 500. 전송 성공 뒤 `markSent` 실패는 `pending`으로 두고 응답 500(`sent-unrecorded`, `messageId` 포함), 다시 보내지 않는다. DB 읽기·claim 자체가 실패하면 보내지 않고 응답 500. 전송 실패 뒤 `markFailed`까지 실패하면 행이 `pending`으로 남으므로 outcome을 `failed-unrecorded`(500)로 따로 돌려준다. 이 경우 수동 재실행은 `pending`이라 건너뛰므로, 사람이 그 행을 `failed`로 바꾸거나 지운 뒤 다시 호출해야 한다.
+  - 디스코드가 거절한 전송(4xx/5xx, 토큰 없음)은 `failed`로 남기고 응답 500. 타임아웃·연결 끊김처럼 받았는지 모르는 전송은 `pending`으로 두고 outcome `unknown-send`(500)로 돌려준다. 수동 재실행은 그 `pending`을 건너뛰고, 1시간 뒤 5단계 운영 알림에 잡힌다. 전송 성공 뒤 `markSent` 실패는 `pending`으로 두고 응답 500(`sent-unrecorded`, `messageId` 포함), 다시 보내지 않는다. DB 읽기·claim 자체가 실패하면 보내지 않고 응답 500. 전송 실패 뒤 `markFailed`까지 실패하면 행이 `pending`으로 남으므로 outcome을 `failed-unrecorded`(500)로 따로 돌려준다. 이 경우 수동 재실행은 `pending`이라 건너뛰므로, 사람이 그 행을 `failed`로 바꾸거나 지운 뒤 다시 호출해야 한다.
   - 크론은 주 1회라 자동 재시도는 없다. **수동 재실행은 같은 크론 URL을 `Authorization: Bearer <CRON_SECRET>`로 호출**한다. `failed`면 다시 잡아 보내고(attempts +1), `sent`/`pending`이면 건너뛴다. 시도 횟수 상한은 두지 않았다.
 - **꺼짐·가드**: `GOOGLE_PLAN_SHEET_ID` 또는 `DISCORD_COMMUNITY_CHANNEL_ID`가 없으면 시트도 안 읽고 `missing-config`. 연도를 정할 수 없으면 `plan-year-unknown`. **대상 주 주일의 연도**가 연간계획 연도와 다르면 `out-of-plan-year`(1+2의 연도 가드와 같은 기준). 예: 2026-12-26(토) 실행 → 12/28~1/3, 주일이 2027년이라 보낸다. 2027-12-25(토) 실행 → 12/27~2028-01-02라 보내지 않는다. 시트 읽기 실패는 응답(`planError`, 500)과 로그에만 남기고 채널에 ⚠️를 보내지 않는다.
 - **dryRun**: `?dryRun=true`는 메시지 텍스트·대상 주·type·sunday_date·항목 수·행 id만 돌려준다. 시트는 읽지만 디스코드 전송·DB 읽기/쓰기는 없다. `?now=<ISO>`는 dryRun에서만 기준 시각을 덮어쓴다.
 - 📣-공지사항·#임원에는 쓰지 않는다.
 - **알려진 한계**:
   - 같은 주에 `sent`가 된 뒤 시트를 고쳐도 다시 보내지 않는다(주 1회, 수정 반영 없음).
-  - `pending` 건너뛰기는 `success: true`(200)로 끝나서, 그 주 브리핑이 빠져도 크론 실패 모니터링에는 잡히지 않는다. 응답 `outcome: 'pending'`과 DB 행으로만 보인다.
-  - 디스코드가 메시지를 받았는데 응답이 타임아웃으로 끊기면 `failed`로 기록되어, 수동 재실행 때 같은 브리핑이 한 번 더 나갈 수 있다(3단계와 같은 정책).
+  - `pending` 건너뛰기는 `success: true`(200)로 끝나서 크론 실패 모니터링에는 잡히지 않는다. 대신 1시간 넘은 `pending`은 다음 날 09:00 5단계 운영 알림이 #임원에 알린다.
   - 연도 가드가 주일 연도 기준이라 연간계획 마지막 주(예: 2027-12-27~2028-01-02)는 그 주의 2027년 일정(12/27~31)까지 포함해 브리핑되지 않는다.
-  - 5단계 집계 조건에 `plan_weekly_brief`의 `failed`/오래된 `pending`을 넣을지는 5단계에서 정한다.
 
-### 5. 운영 알림 — 매일 09:00 KST, #임원
+### 5. 운영 알림 — `send-plan-ops-alerts` (매일 09:00 KST, #임원, 구현됨)
 
-- `DISCORD_STAFF_CHANNEL_ID`로 확인 필요(비고) 항목과 발송 실패(`status = failed`) 리마인드를 보낸다. 새 항목이 있을 때만 보낸다(`type = plan_ops:<항목 해시>`).
+`app/api/cron/discord/send-plan-ops-alerts/route.ts` → `lib/annual-plan/send-ops-alerts.ts`(실행) → `lib/annual-plan/ops-alerts.ts`(순수 로직). `vercel.json`에 `0 0 * * *`(UTC, 매일 09:00 KST)으로 등록했다. 시트 로더·연도 판정·`safeText`·`@everyone` 무력화·claim 헬퍼·`sendChannelMessage`는 1~4단계 것을 그대로 쓴다.
+
+- **채널**: `DISCORD_STAFF_CHANNEL_ID`(#임원)에만 쓴다. 멘션 없음(`allowed_mentions: { parse: [] }`), 본문 `@everyone`/`@here`는 zero-width space로 무력화. 제목은 일정 제목만 쓰고, 제목·비고·발송시각 문구는 `safeText`(교적·명단·연락처·전화번호 패턴이면 `(개인정보로 보이는 내용이라 생략)`)를 거친다. 회원 명단·교적·연락처 데이터는 읽지도 않는다.
+- **항목**(종류 → 식별키 → 상세):
+  1. 발송 실패 `delivery-failed`: 리마인드(`plan_reminder:%`)·주간 브리핑(`plan_weekly_brief`) 행 중 `status = failed`. 식별키 = 그 행의 `sunday_date|type`, 상세 없음.
+  2. 발송 여부 불확실 `delivery-unknown`: 같은 행 중 `status = pending`이고 `last_attempt_at`이 없거나 **1시간 넘게**(`< now - 1시간`, ISO 문자열 비교, 3단계 "5단계 집계 조건" 참고) 지난 행. 3·4단계의 `unknown-send`(타임아웃), `sent-unrecorded`, 전송 실패 뒤 기록까지 실패한 `failed-unrecorded`, 실행 중단이 모두 여기로 온다. 식별키는 1과 같다. 리마인드는 시트의 리마인드 열로 type을 다시 계산해 `리마인드 「제목」 D-1`로 이름을 붙이고, 못 찾으면 type을 그대로 적는다.
+  3. 시트 읽기 실패 `plan-sheet`: `bad-header`/`read-failed`. 식별키 = 오류 종류. 월요일 prefill의 ⚠️ 코멘트는 이 실패에서만 나오므로, 디스코드 스레드를 따로 조회하지 않고 이 항목으로 ⚠️ 상황을 갈음한다.
+  4. 연도 불명 `plan-year-unknown`: 날짜 있는 행으로 연도를 못 정하면 항목 하나. 이때 행 단위 항목(5~7)은 연도 가드를 할 수 없어 수집하지 않는다.
+  5. 개수·형식 오류 `plan-malformed`: 리마인드와 발송시각 개수가 다른 행(상세 = 두 열 원문), 또는 `yyyy-mm-dd hh:mm`가 아닌 발송시각(상세 = 오프셋|발송시각). 3단계가 `malformed`로 세고 보내지 않는 것과 같다.
+  6. 발송시각 확인 필요 `plan-unresolved-time`: 발송시각이 `확인 필요(...)`. 상세 = 오프셋|발송시각.
+  7. 비고 확인 필요 `plan-note`: 비고에 `확인 필요`. 상세 = 비고 원문.
+  - 5~7의 식별키는 `원본행:<원본행>`(없으면 `id:<id>`)이라 한 원본행에서 복제된 레코드는 한 항목이다. 연도 가드: 시작일이 연간계획 연도인 행과 시작일이 없는 행(월/주차만)만 본다. 발송 실패(1·2)는 연도와 무관하다.
+- **dedupe**: 항목마다 `type = plan_ops:` + `sha1("<종류>|<식별키>|<상세>")` 앞 16자로 `worship_prep_notifications`에 기록한다. `sunday_date`는 매일 바뀌지 않게 정한다: 1·2는 대상 행의 `sunday_date`, 3~7은 고정 문자열 `plan-ops`. `thread_id` = #임원 채널 id, `message_id` = 보낸 메시지 id.
+  - 이미 `sent`인 항목은 다시 알리지 않는다. 상세가 바뀌면(비고 문구 수정, `failed` → 오래된 `pending` 등) 새 항목이다.
+  - 새 항목을 순서대로(1→2→3→4→5→6→7, 같은 종류는 시트/조회 순) 한 메시지에 넣고, 들어간 것만 claim한다. 2000자를 넘으면 뒤 항목부터 빼고 `…외 N건`으로 끝낸다. 뺀 항목은 claim하지 않아 다음 날 다시 후보가 된다. 다른 실행이 잡고 있는 항목(10분 안의 `pending`)은 빼고 `…외 N건`에 센다.
+  - 전송 성공 → claim한 항목 전부 `sent` + `message_id`. 전송 실패 → 전부 `failed`, 다음 날 다시 보낸다. 운영 알림은 두 번 가도 해가 없어서 **타임아웃도 `failed`로 두고 재시도**한다(3·4단계와 반대). `markSent`가 실패한 항목은 `pending`으로 남고, 10분 stale 재claim으로 다음 날 한 번 더 갈 수 있다(`sent-unrecorded`, 500).
+  - 새 항목이 없으면 아무것도 보내지 않고 DB에도 쓰지 않는다(`outcome: 'nothing-new'`, 200).
+- **메시지**: 첫 줄 `🛠️ 연간계획 운영 알림 M/D(요일)`(KST), 항목마다 `· ` 한 줄(300자에서 자름).
+- **꺼짐·가드**: `DISCORD_STAFF_CHANNEL_ID`가 없으면 시트·DB 모두 안 읽고 `skipReason: 'missing-config'`(200, 로그 한 줄). `GOOGLE_PLAN_SHEET_ID`만 없으면 시트 항목(3~7)만 건너뛰고(`sheetSkipped: true`) 발송 실패 알림은 계속한다. DB 조회가 실패하면 보내지 않고 500.
+- **dryRun**: `?dryRun=true`는 보낼 메시지 텍스트·새 항목 수(`counts`)·`plan_ops` type 목록만 돌려준다. 디스코드 전송·DB 쓰기는 없고, **시트와 DB는 읽는다**(새 항목인지 알려면 `sent` 여부를 봐야 해서). `?now=<ISO>`는 dryRun에서만 기준 시각(1시간 경계·머리줄 날짜)을 덮어쓴다. 잘못된 `now`는 400.
+- 📣-공지사항·🌏-청년공동체에는 쓰지 않는다.
+- **알려진 한계**:
+  - 한 번 `sent`된 항목은 같은 문제가 고쳐졌다가 다시 생겨도(식별키·상세가 같으면) 다시 알리지 않는다. 예: 시트 `read-failed`가 한 번 알려진 뒤, 고쳐졌다가 몇 주 뒤 다시 나도 조용하다.
+  - 원본행 번호가 바뀌면(원본 시트에 줄 삽입) 같은 비고·발송시각 문제가 새 항목으로 한 번 더 온다.
+  - 발송 실패 항목은 해당 행이 `failed`/`pending`으로 남아 있는 동안만 수집된다. 사람이 행을 지우거나 `sent`로 고치면 사라지고, 이미 보낸 알림은 그대로다.
 
 ### env 이름
 
 | 이름 | 용도 | 이번 PR |
 | --- | --- | --- |
-| `GOOGLE_PLAN_SHEET_ID` | 연간계획 스프레드시트 id | 사용 |
+| `GOOGLE_PLAN_SHEET_ID` | 연간계획 스프레드시트 id | 사용(5는 없으면 시트 항목만 건너뜀) |
 | `DISCORD_COMMUNITY_CHANNEL_ID` | 🌏-청년공동체 (3·4) | 3·4 사용 |
-| `DISCORD_STAFF_CHANNEL_ID` | #임원 (5) | 문서만 |
+| `DISCORD_STAFF_CHANNEL_ID` | #임원 (5) | 5 사용 |
 | `DISCORD_PLAN_REMINDER_ROLE_ID` | 큰 행사 D-1 역할 멘션 (3) | 3 사용 |

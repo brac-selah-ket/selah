@@ -86,7 +86,7 @@ function compareRows(a: PlanRow, b: PlanRow): number {
 }
 
 /** Cuts at LINE_LIMIT without splitting a surrogate pair (an emoji) in half. */
-function clampLine(line: string): string {
+export function clampLine(line: string): string {
   if (line.length <= LINE_LIMIT) return line;
   const cut = line.slice(0, LINE_LIMIT - 1);
   return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
