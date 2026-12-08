@@ -105,7 +105,7 @@ function serializeNotificationRecord(record: WorshipPrepNotificationRecord): Tur
   };
 }
 
-const tursoNotificationStore: WorshipPrepNotificationStateStore = {
+export const tursoNotificationStore: WorshipPrepNotificationStateStore = {
   async get(sundayDate, type) {
     const rows = await getTursoDb()
       .select()

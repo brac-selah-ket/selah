@@ -201,14 +201,23 @@ export async function sendThreadMessage(threadId: string, content: string): Prom
   return parseDiscordResponse<{ id: string }>(response, 'Failed to send thread message');
 }
 
-/** Posts to a channel or thread with mentions disabled, so text a model wrote can never ping @everyone. */
-export async function sendChannelMessage(channelId: string, content: string): Promise<{ id: string }> {
+/**
+ * Posts to a channel or thread with mentions disabled, so text a model wrote can never ping @everyone.
+ * `roleIds` names the only roles that may ping; nothing else in the text does.
+ */
+export async function sendChannelMessage(
+  channelId: string,
+  content: string,
+  options: { roleIds?: readonly string[] } = {},
+): Promise<{ id: string }> {
+  const roles = options.roleIds?.filter(Boolean) ?? [];
+  const allowedMentions = roles.length > 0 ? { parse: [], roles } : { parse: [] };
   const response = await fetchWithTimeout(
     `${DISCORD_API_BASE}/channels/${channelId}/messages`,
     {
       method: 'POST',
       headers: getHeaders(),
-      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+      body: JSON.stringify({ content, allowed_mentions: allowedMentions }),
     },
     { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Send channel message' },
   );

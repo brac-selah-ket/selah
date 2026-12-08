@@ -20,6 +20,12 @@ export interface PlanRow {
   precision: DatePrecision;
   note: string;
   memo: string;
+  /** 원본행: the line of the source sheet this row came from. One source line can yield several rows. */
+  sourceRow: string;
+  /** 리마인드 as written, e.g. `D-7, D-1`. */
+  reminders: string;
+  /** 발송시각(KST), comma separated `yyyy-mm-dd hh:mm` in the same order as `reminders`. */
+  sendTimes: string;
 }
 
 export interface WeekKey {
@@ -183,6 +189,9 @@ export function parsePlanSheet(values: string[][]): PlanRow[] {
       precision: toPrecision(cell(row, '날짜정밀도')),
       note: cell(row, '비고'),
       memo: cell(row, '메모'),
+      sourceRow: cell(row, '원본행'),
+      reminders: cell(row, '리마인드'),
+      sendTimes: cell(row, '발송시각(KST)'),
     }))
     .filter((row) => row.title || row.memo || row.note);
 }
@@ -248,14 +257,14 @@ export function parseSermonTitle(raw: string): SermonParts {
 
 // ---------------------------------------------------------------- rendering
 
-const PRIVATE_INFO = /교적|명단|연락처|전화번호|주민등록|01[016-9][-\s.]?\d{3,4}[-\s.]?\d{4}/;
+export const PRIVATE_INFO = /교적|명단|연락처|전화번호|주민등록|01[016-9][-\s.]?\d{3,4}[-\s.]?\d{4}/;
 
 function oneLine(value: string): string {
   return value.replace(/\s*\n\s*/g, ' / ').trim();
 }
 
 /** Never echoes anything that looks like a roster or a phone number, even if someone pastes one into the plan. */
-function safeText(value: string): string {
+export function safeText(value: string): string {
   return PRIVATE_INFO.test(value) ? '(개인정보로 보이는 내용이라 생략)' : oneLine(value);
 }
 
