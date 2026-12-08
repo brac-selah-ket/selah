@@ -28,7 +28,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
   getOwnBotUserId: () => state.fake!.getOwnBotUserId(),
   sendChannelMessage: (...args: [string, string]) => state.fake!.sendChannelMessage(...args),
   editThreadMessage: (...args: [string, string, string]) => state.fake!.editThreadMessage(...args),
-  removeOwnMessageReaction: (...args: [string, string, string]) => state.fake!.removeOwnMessageReaction(...args),
+  deleteChannelMessage: (...args: [string, string]) => state.fake!.deleteChannelMessage(...args),
 }));
 
 state.fake = createFakeDiscord();
@@ -107,13 +107,27 @@ test('the thread name is looked up when Discord does not send it', async () => {
   expect(reply).toEqual({ type: 5, data: { flags: 64 } });
 });
 
-function resultFor(sundayDate: string, template: 'sent' | 'edited' | 'skipped', sheetPending: boolean) {
+function resultFor(
+  sundayDate: string,
+  template: 'sent' | 'edited' | 'replaced' | 'skipped',
+  sheetPending: boolean,
+  skip: { skipReason: 'out-of-plan-year' | 'plan-year-unknown' | 'missing-config' | null; planYear: number | null } = {
+    skipReason: null,
+    planYear: 2027,
+  },
+) {
   return {
     template: { result: template, messageId: 'm1' },
     comment: { result: 'skipped' as const, messageId: 'm2' },
-    reparse: false,
     sheetPending,
-    preview: { sundayDate, template: null, comment: '', matchedRowIds: [], planError: null },
+    preview: {
+      sundayDate,
+      template: null,
+      comment: '',
+      matchedRowIds: [],
+      planError: skip.skipReason === 'missing-config' ? ('missing-config' as const) : null,
+      ...skip,
+    },
   };
 }
 
@@ -124,4 +138,30 @@ test('the reply says plainly when a template will not reach the sheet', () => {
   expect(describePrefillResult(resultFor('2027-01-10', 'sent', true), now)).toMatch(/다음 댓글 반영\(2분 간격\) 때 들어가요/);
   expect(describePrefillResult(resultFor('2027-01-10', 'edited', false), now)).toMatch(/값은 그대로라 주보 시트는 다시 쓰지 않았어요/);
   expect(describePrefillResult(resultFor('2027-01-03', 'skipped', false), now)).not.toMatch(/지난 주일/);
+  expect(describePrefillResult(resultFor('2027-01-10', 'replaced', true), now)).toMatch(/템플릿: replaced\n- 코멘트: skipped\n- 주보 시트에는 다음 댓글 반영/);
+});
+
+test('the reply explains a skipped Sunday instead of listing results', () => {
+  expect(describePrefillResult(resultFor('2026-12-27', 'skipped', false, { skipReason: 'out-of-plan-year', planYear: 2027 }))).toBe(
+    '연간계획 반영 (2026-12-27 주일)\n- 이 주일은 연간계획(2027년) 범위 밖이에요. 아무것도 올리지 않았어요.',
+  );
+  expect(describePrefillResult(resultFor('2027-01-03', 'skipped', false, { skipReason: 'missing-config', planYear: null }))).toMatch(
+    /연간계획 기능이 꺼져 있어요\. GOOGLE_PLAN_SHEET_ID가 설정되지 않았어요\./,
+  );
+});
+
+test('in a December 2026 thread the command posts nothing and says the Sunday is out of range', async () => {
+  const thread = { id: 'thread-1227', name: '261227 예배 준비', parent_id: 'forum' };
+  await POST(command(thread));
+  await runDeferredTasks();
+  expect(fake.calls).toEqual([]);
+  expect(state.editReply).toHaveBeenLastCalledWith('app', 'tok', expect.stringMatching(/이 주일은 연간계획\(2027년\) 범위 밖이에요/));
+});
+
+test('without GOOGLE_PLAN_SHEET_ID the command posts nothing and says the feature is off', async () => {
+  vi.stubEnv('GOOGLE_PLAN_SHEET_ID', '');
+  await POST(command({ id: 'thread-0103', name: '270103 예배 준비', parent_id: 'forum' }));
+  await runDeferredTasks();
+  expect(fake.calls).toEqual([]);
+  expect(state.editReply).toHaveBeenLastCalledWith('app', 'tok', expect.stringMatching(/GOOGLE_PLAN_SHEET_ID가 설정되지 않았어요/));
 });

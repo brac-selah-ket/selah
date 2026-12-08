@@ -110,16 +110,17 @@ try {
   console.log(plan.ok ? `연간계획 읽음: ${plan.rows.length}행` : `연간계획 못 읽음: ${plan.error.kind} (⚠️ 코멘트로 보냄)`);
 
   const first = await prefillAnnualPlan(channel, sunday, plan);
+  if (first.preview.skipReason) console.log(`건너뜀: ${first.preview.skipReason} (이 주일에는 아무것도 보내지 않아요)`);
   report('1차', first);
   console.log(`매칭된 행: ${first.preview.matchedRowIds.join(', ') || '없음'}`);
   for (const outcome of [first.template, first.comment]) {
-    if (outcome.result === 'sent' && outcome.messageId) posted.add(outcome.messageId);
+    if ((outcome.result === 'sent' || outcome.result === 'replaced') && outcome.messageId) posted.add(outcome.messageId);
   }
 
   const second = await prefillAnnualPlan(channel, sunday, plan);
   report('2차', second);
   for (const outcome of [second.template, second.comment]) {
-    if (outcome.result === 'sent' && outcome.messageId) posted.add(outcome.messageId);
+    if ((outcome.result === 'sent' || outcome.result === 'replaced') && outcome.messageId) posted.add(outcome.messageId);
   }
   if (second.template.result !== 'skipped' || second.comment.result !== 'skipped') {
     console.error('멱등 실패: 같은 입력으로 다시 돌렸는데 skipped가 아니에요.');

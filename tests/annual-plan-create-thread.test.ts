@@ -30,7 +30,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => ({
   sendThreadMessage: (...args: [string, string]) => state.fake!.sendThreadMessage(...args),
   sendChannelMessage: (...args: [string, string]) => state.fake!.sendChannelMessage(...args),
   editThreadMessage: (...args: [string, string, string]) => state.fake!.editThreadMessage(...args),
-  removeOwnMessageReaction: (...args: [string, string, string]) => state.fake!.removeOwnMessageReaction(...args),
+  deleteChannelMessage: (...args: [string, string]) => state.fake!.deleteChannelMessage(...args),
 }));
 
 state.fake = createFakeDiscord();
@@ -60,6 +60,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 test('a new thread gets the plan template and comment right after it is created', async () => {
@@ -90,21 +91,50 @@ test('an existing thread, even one made by hand, is filled instead of skipped', 
   expect(fake.botMessages('manual')).toHaveLength(2);
 });
 
-test('without the plan sheet the thread is still created and only a ⚠️ comment is added', async () => {
+test('without GOOGLE_PLAN_SHEET_ID the feature is off: the thread is created and nothing plan-related is posted', async () => {
   vi.stubEnv('GOOGLE_PLAN_SHEET_ID', '');
   state.readRoleOptionsWithFallback.mockRejectedValue(new Error('sheets down'));
+  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 
   const response = await GET(cron());
   const body = await response.json();
 
   expect(response.status).toBe(200);
   expect(body.data.created).toBe(true);
-  expect(body.data.prefill).toMatchObject({ template: 'skipped', comment: 'sent', planError: 'missing-config' });
+  expect(body.data.prefill).toMatchObject({
+    template: 'skipped',
+    comment: 'skipped',
+    skipReason: 'missing-config',
+    planError: 'missing-config',
+  });
+  // Only the existing warning report reaches the thread.
   const contents = fake.botMessages('new-thread').map((message) => message.content);
-  // The existing warning report still runs, then the plan slot.
+  expect(contents).toHaveLength(1);
   expect(contents[0]).toMatch(/^⚠️ 스레드는 생성했지만 일부 단계가 실패했습니다\./);
-  expect(contents[1]).toMatch(/^⚠️ 연간계획 2027년 1월 1주/);
-  expect(contents).toHaveLength(2);
+  expect(info).toHaveBeenCalledWith(expect.stringMatching(/annual plan prefill skipped: missing-config/));
+  info.mockRestore();
+});
+
+test('a sheet that cannot be read still leaves a ⚠️ comment next to the new thread', async () => {
+  state.readSpreadsheetValues.mockRejectedValue(new Error('403'));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  const body = await (await GET(cron())).json();
+
+  expect(body.data.created).toBe(true);
+  expect(body.data.prefill).toMatchObject({ template: 'skipped', comment: 'sent', planError: 'read-failed', skipReason: null });
+  expect(fake.botMessages('new-thread').map((message) => message.content)[0]).toMatch(/^⚠️ 연간계획 2027년 1월 1주/);
+});
+
+test('a December 2026 Monday creates the thread but posts nothing from the 2027 plan', async () => {
+  vi.setSystemTime(new Date(2026, 11, 21, 9, 0, 0)); // upcoming Sunday 2026-12-27
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+
+  const body = await (await GET(cron())).json();
+
+  expect(body.data).toMatchObject({ created: true, sundayDate: '261227' });
+  expect(body.data.prefill).toMatchObject({ template: 'skipped', comment: 'skipped', skipReason: 'out-of-plan-year' });
+  expect(fake.botMessages('new-thread')).toEqual([]);
 });
 
 test('a Discord failure during prefill does not fail the run', async () => {
@@ -147,4 +177,13 @@ test('dry run reports a failed thread read in the preview instead of failing', a
   expect(body.data.prefillPreview.template).toBe('말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
   expect(fake.calls).toEqual([]);
   read.mockRestore();
+});
+
+test('dry run still says when GOOGLE_PLAN_SHEET_ID is unset', async () => {
+  vi.stubEnv('GOOGLE_PLAN_SHEET_ID', '');
+
+  const body = await (await GET(cron('?dryRun=true'))).json();
+
+  expect(body.data.prefillPreview).toMatchObject({ skipReason: 'missing-config', planError: 'missing-config', template: null, comment: null });
+  expect(fake.calls).toEqual([]);
 });

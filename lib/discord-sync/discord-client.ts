@@ -309,19 +309,6 @@ export async function getActiveForumThreads(guildId: string, parentChannelId: st
   return data.threads.filter((thread) => thread.parent_id === parentChannelId);
 }
 
-export async function removeOwnMessageReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
-  const response = await fetchWithTimeout(
-    `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`,
-    { method: 'DELETE', headers: getHeaders() },
-    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Remove own message reaction' },
-  );
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Failed to remove message reaction: ${response.status} ${body}`);
-  }
-}
-
 export async function deleteChannelMessage(channelId: string, messageId: string): Promise<void> {
   const response = await fetchWithTimeout(
     `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}`,

@@ -18,7 +18,7 @@ export interface FakeDiscord {
   sendThreadMessage(channelId: string, content: string): Promise<{ id: string }>;
   editThreadMessage(channelId: string, messageId: string, content: string): Promise<{ id: string }>;
   addMessageReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
-  removeOwnMessageReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
+  deleteChannelMessage(channelId: string, messageId: string): Promise<void>;
   reset(): void;
 }
 
@@ -64,10 +64,10 @@ export function createFakeDiscord(): FakeDiscord {
       fake.calls.push({ op: 'react', channelId, messageId, emoji });
       find(channelId, messageId).reactions = [{ count: 1, me: true, emoji: { name: emoji } }];
     },
-    async removeOwnMessageReaction(channelId, messageId, emoji) {
-      fake.calls.push({ op: 'unreact', channelId, messageId, emoji });
-      const message = find(channelId, messageId);
-      message.reactions = (message.reactions ?? []).filter((reaction) => reaction.emoji?.name !== emoji);
+    async deleteChannelMessage(channelId, messageId) {
+      fake.calls.push({ op: 'delete', channelId, messageId });
+      find(channelId, messageId);
+      fake.messages.set(channelId, list(channelId).filter((message) => message.id !== messageId));
     },
     reset() {
       nextId = 1;

@@ -70,13 +70,25 @@ export const EMPTY_THREAD: ThreadContext = {
   historyTruncated: false,
 };
 
+/**
+ * Why prefill posts nothing at all for a Sunday:
+ * - `out-of-plan-year`: the Sunday is not in the plan's year (December 2026
+ *   threads would otherwise match the plan's December rows by 월/주차).
+ * - `plan-year-unknown`: no dated row says which year the plan is for.
+ * - `missing-config`: GOOGLE_PLAN_SHEET_ID is not set, so the feature is off.
+ */
+export type PrefillSkipReason = 'out-of-plan-year' | 'plan-year-unknown' | 'missing-config';
+
 export interface PrefillPreview {
   sundayDate: string;
   /** `말씀:`/`제목:` message, or null when there is nothing the bot should fill. */
   template: string | null;
-  comment: string;
+  /** The ✅/❓/⚠️ comment, or null when `skipReason` says to post nothing. */
+  comment: string | null;
   matchedRowIds: string[];
   planError: PlanReadErrorKind | null;
+  planYear: number | null;
+  skipReason: PrefillSkipReason | null;
 }
 
 const REQUIRED_HEADERS = ['id', '월', '주차', '구분', '제목'] as const;
@@ -323,16 +335,40 @@ export function buildPlanWarning(sundayIso: string, error: PlanReadError): strin
  * Renders both slots for one Sunday. Every comment line starts with a label or
  * `- `, never `말씀:`/`제목:`/`찬양:`, so parse-comments can never read it.
  */
+/** The year most dated rows start in, or null when no row has a date or two years tie. */
+export function planYear(rows: readonly PlanRow[]): number | null {
+  const counts = new Map<number, number>();
+  for (const row of rows) {
+    if (!row.startDate) continue;
+    const year = Number(row.startDate.slice(0, 4));
+    counts.set(year, (counts.get(year) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length === 0 || (ranked.length > 1 && ranked[0][1] === ranked[1][1])) return null;
+  return ranked[0][0];
+}
+
+function skipped(sundayIso: string, reason: PrefillSkipReason, year: number | null, planError: PlanReadErrorKind | null): PrefillPreview {
+  return { sundayDate: sundayIso, template: null, comment: null, matchedRowIds: [], planError, planYear: year, skipReason: reason };
+}
+
 export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: ThreadContext = EMPTY_THREAD): PrefillPreview {
   if (!plan.ok) {
+    if (plan.error.kind === 'missing-config') return skipped(sundayIso, 'missing-config', null, 'missing-config');
     return {
       sundayDate: sundayIso,
       template: null,
       comment: buildPlanWarning(sundayIso, plan.error),
       matchedRowIds: [],
       planError: plan.error.kind,
+      planYear: null,
+      skipReason: null,
     };
   }
+
+  const year = planYear(plan.rows);
+  if (year === null) return skipped(sundayIso, 'plan-year-unknown', null, null);
+  if (year !== Number(sundayIso.slice(0, 4))) return skipped(sundayIso, 'out-of-plan-year', year, null);
 
   const thisWeek = planWeekOf(sundayIso);
   const nextWeek = planWeekOf(addDays(sundayIso, 7));
@@ -427,5 +463,7 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
     comment: clamp(lines.join('\n')),
     matchedRowIds: [...matched],
     planError: null,
+    planYear: year,
+    skipReason: null,
   };
 }

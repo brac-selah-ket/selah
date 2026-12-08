@@ -10,12 +10,21 @@ import {
   parsePlanSheet,
   parseSermonTitle,
   parseSheetDate,
+  planYear,
   renderPlanPrefill,
   weekKeyFor,
   type PlanLoad,
 } from './plan.ts';
 
 const plan: PlanLoad = { ok: true, rows: parsePlanSheet(PLAN_VALUES) };
+
+/** Renders a Sunday the plan covers; fails the test if prefill would skip it. */
+function rendered(...args: Parameters<typeof renderPlanPrefill>) {
+  const preview = renderPlanPrefill(...args);
+  assert.equal(preview.skipReason, null);
+  assert.ok(preview.comment !== null);
+  return { ...preview, comment: preview.comment };
+}
 const noHuman = EMPTY_THREAD;
 
 function assertParserIgnores(comment: string) {
@@ -68,7 +77,7 @@ test('splits a worship title into scripture and sermon title', () => {
 });
 
 test('a normal week gets a template and a ✅ comment with specials and activities', () => {
-  const preview = renderPlanPrefill('2027-01-03', plan, noHuman);
+  const preview = rendered('2027-01-03', plan, noHuman);
 
   assert.equal(preview.template, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
   // The memo row of the week makes it ❓.
@@ -82,7 +91,7 @@ test('a normal week gets a template and a ✅ comment with specials and activiti
 });
 
 test('a row flagged 확인 필요 turns the comment into ❓', () => {
-  const preview = renderPlanPrefill('2027-01-10', plan, noHuman);
+  const preview = rendered('2027-01-10', plan, noHuman);
   assert.equal(preview.template, '말씀: 요 20:24-28\n제목: 나의 주님, 나의 하나님');
   assert.ok(preview.comment.startsWith('❓ 연간계획'));
   assert.match(preview.comment, /확인 필요:\n- 요 20:24-28 \/ "나의 주님, 나의 하나님": 확인 필요\(요일 불일치\)/);
@@ -90,7 +99,7 @@ test('a row flagged 확인 필요 turns the comment into ❓', () => {
 });
 
 test('a title it cannot split goes to ❓ instead of a template', () => {
-  const preview = renderPlanPrefill('2027-01-31', plan, noHuman);
+  const preview = rendered('2027-01-31', plan, noHuman);
   assert.equal(preview.template, null);
   assert.match(preview.comment, /^❓ 연간계획/);
   assert.match(preview.comment, /말씀\/제목을 뽑지 못했어요 \(원문: 담임목사님 설교\)/);
@@ -98,12 +107,12 @@ test('a title it cannot split goes to ❓ instead of a template', () => {
 });
 
 test('joint services and no-service weeks are noted, not asked about', () => {
-  const easter = renderPlanPrefill('2027-03-28', plan, noHuman);
+  const easter = rendered('2027-03-28', plan, noHuman);
   assert.equal(easter.template, null);
   assert.ok(easter.comment.startsWith('✅ 연간계획 2027년 3월 4주'), easter.comment);
   assert.match(easter.comment, /- 연합예배: 부활주일 연합예배/);
 
-  const none = renderPlanPrefill('2027-04-04', plan, noHuman);
+  const none = rendered('2027-04-04', plan, noHuman);
   assert.equal(none.template, null);
   assert.match(none.comment, /특이사항:\n- 청년예배 없음\n/);
   // The roster-looking row is never echoed.
@@ -113,14 +122,14 @@ test('joint services and no-service weeks are noted, not asked about', () => {
 });
 
 test('special services and month-long activities show in their start week only', () => {
-  const march1 = renderPlanPrefill('2027-03-07', plan, noHuman);
+  const march1 = rendered('2027-03-07', plan, noHuman);
   assert.match(march1.comment, /- 특별예배: 특별예배 1 \/ \(청년헌신예배\)/);
   assert.match(march1.comment, /이번 주 활동:\n- 상반기 대면심방 시작 \(3월~5월\)/);
   // A first line that is not a verse leaves 말씀 empty but still fills 제목, and asks.
   assert.equal(march1.template, '제목: 내가 믿사오며');
   assert.match(march1.comment, /말씀 구절을 알아보지 못했어요/);
 
-  const march2 = renderPlanPrefill('2027-03-14', plan, noHuman);
+  const march2 = rendered('2027-03-14', plan, noHuman);
   assert.doesNotMatch(march2.comment, /대면심방/);
   // A special service written on the worship row is not mistaken for a sermon title.
   assert.equal(march2.template, null);
@@ -129,24 +138,72 @@ test('special services and month-long activities show in their start week only',
 });
 
 test('keys a person already typed are left out of the template', () => {
-  assert.equal(renderPlanPrefill('2027-01-03', plan, { ...noHuman, human: { scripture: true, title: false } }).template, '제목: 예수, 그리스도 하나님의 아들');
-  assert.equal(renderPlanPrefill('2027-01-03', plan, { ...noHuman, human: { scripture: false, title: true } }).template, '말씀: 마 16:13-19');
-  assert.equal(renderPlanPrefill('2027-01-03', plan, { ...noHuman, human: { scripture: true, title: true } }).template, null);
+  assert.equal(rendered('2027-01-03', plan, { ...noHuman, human: { scripture: true, title: false } }).template, '제목: 예수, 그리스도 하나님의 아들');
+  assert.equal(rendered('2027-01-03', plan, { ...noHuman, human: { scripture: false, title: true } }).template, '말씀: 마 16:13-19');
+  assert.equal(rendered('2027-01-03', plan, { ...noHuman, human: { scripture: true, title: true } }).template, null);
 });
 
 test('an unreadable plan renders only a ⚠️ comment', () => {
-  const preview = renderPlanPrefill(
+  const preview = rendered(
     '2027-01-03',
-    { ok: false, error: new PlanReadError('missing-config', 'unset') },
+    { ok: false, error: new PlanReadError('read-failed', 'denied') },
     noHuman,
   );
   assert.equal(preview.template, null);
-  assert.equal(preview.planError, 'missing-config');
+  assert.equal(preview.planError, 'read-failed');
   assert.ok(preview.comment.startsWith('⚠️ 연간계획 2027년 1월 1주'));
   assert.match(preview.comment, /스레드는 그대로/);
   assertParserIgnores(preview.comment);
   // Not the create-thread warning, which is a different message.
   assert.equal(isPlanCommentMessage('⚠️ 스레드는 생성했지만 일부 단계가 실패했습니다.'), false);
+});
+
+test('an unset GOOGLE_PLAN_SHEET_ID turns the feature off instead of warning', () => {
+  const preview = renderPlanPrefill('2027-01-03', { ok: false, error: new PlanReadError('missing-config', 'unset') });
+  assert.equal(preview.skipReason, 'missing-config');
+  assert.equal(preview.planError, 'missing-config');
+  assert.equal(preview.template, null);
+  assert.equal(preview.comment, null);
+});
+
+test('the plan year comes from the dated rows', () => {
+  assert.equal(planYear(plan.ok ? plan.rows : []), 2027);
+  assert.equal(planYear([]), null);
+});
+
+test('Sundays outside the plan year get nothing, even when 월/주차 match', () => {
+  // 2026-12-27 is 12월 4주, like a December 2027 row would be.
+  const values = structuredClone(PLAN_VALUES);
+  const row = [...values[1]];
+  const at = (name: string) => values[0].indexOf(name);
+  row[at('id')] = 'w-1226';
+  row[at('월')] = '12월';
+  row[at('주차')] = '4주';
+  row[at('구분')] = '예배';
+  row[at('제목')] = '일대일 수료식';
+  row[at('시작일')] = '2027-12-26';
+  values.push(row);
+  const withDecember: PlanLoad = { ok: true, rows: parsePlanSheet(values) };
+
+  for (const sunday of ['2026-12-13', '2026-12-20', '2026-12-27']) {
+    const preview = renderPlanPrefill(sunday, withDecember);
+    assert.equal(preview.skipReason, 'out-of-plan-year', sunday);
+    assert.equal(preview.planYear, 2027);
+    assert.equal(preview.template, null);
+    assert.equal(preview.comment, null);
+    assert.deepEqual(preview.matchedRowIds, []);
+  }
+
+  // The first Sunday of the plan year is in range, though its week starts in 2026.
+  const first = renderPlanPrefill('2027-01-03', withDecember);
+  assert.equal(first.skipReason, null);
+  assert.equal(first.template, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
+  assert.match(first.comment ?? '', /송구영신 특별새벽기도 \(12\/28~12\/31\)/);
+});
+
+test('a plan with no dated rows says nothing rather than guess the year', () => {
+  const undated = parsePlanSheet(PLAN_VALUES).map((row) => ({ ...row, startDate: null, endDate: null }));
+  assert.equal(renderPlanPrefill('2027-01-03', { ok: true, rows: undated }).skipReason, 'plan-year-unknown');
 });
 
 test('two worship rows in one week are flagged, and the first one is used', () => {
@@ -158,25 +215,25 @@ test('two worship rows in one week are flagged, and the first one is used', () =
   extra[values[0].indexOf('주차')] = '1주';
   extra[values[0].indexOf('구분')] = '예배';
   values.push(extra);
-  const preview = renderPlanPrefill('2027-01-03', { ok: true, rows: parsePlanSheet(values) }, noHuman);
+  const preview = rendered('2027-01-03', { ok: true, rows: parsePlanSheet(values) }, noHuman);
   assert.equal(preview.template, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
   assert.match(preview.comment, /- 이번 주 예배 행이 2개예요\. 첫 행\(w-0103\)만 썼어요: w-0103, w-0103-dup/);
 });
 
 test('a thread too long to read whole gets no template, only a ❓ note', () => {
-  const preview = renderPlanPrefill('2027-01-03', plan, { ...noHuman, historyTruncated: true });
+  const preview = rendered('2027-01-03', plan, { ...noHuman, historyTruncated: true });
   assert.equal(preview.template, null);
   assert.match(preview.comment, /메시지가 많아\(100개 이상\) 말씀\/제목 템플릿은 생략했어요/);
   assertParserIgnores(preview.comment);
 });
 
 test('when the plan drops the sermon, an earlier bot template is kept and that is said', () => {
-  const easter = renderPlanPrefill('2027-03-28', plan, { ...noHuman, hasTemplate: true });
+  const easter = rendered('2027-03-28', plan, { ...noHuman, hasTemplate: true });
   assert.equal(easter.template, null);
   assert.ok(easter.comment.startsWith('❓ 연간계획'));
   assert.match(easter.comment, /기존 말씀\/제목 템플릿은 그대로 뒀어요/);
 
   // A template kept only because people typed both keys is not worth asking about.
-  const humanBoth = renderPlanPrefill('2027-01-03', plan, { human: { scripture: true, title: true }, hasTemplate: true, historyTruncated: false });
+  const humanBoth = rendered('2027-01-03', plan, { human: { scripture: true, title: true }, hasTemplate: true, historyTruncated: false });
   assert.doesNotMatch(humanBoth.comment, /기존 말씀\/제목 템플릿/);
 });

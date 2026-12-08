@@ -90,3 +90,13 @@ test('once the bot knows its own user id, another bot\'s 말씀/제목 lines are
   expect(state.updates).toEqual([{ scripture: '마 16:13~19' }]);
   expect(state.reactions.map((reaction) => reaction.messageId)).toEqual(['template']);
 });
+
+test('selah\'s own 찬양 template keeps being read once its user id is known', async () => {
+  state.ownBotId = 'bot';
+  state.messages = [message('praise', '찬양: 콘티곡1 - 콘티곡2', true)];
+
+  await GET(new NextRequest('http://localhost/api/cron/discord/parse-comments'));
+
+  expect(state.updates).toEqual([{ songs: ['콘티곡1', '콘티곡2'] }]);
+  expect(state.reactions.map((reaction) => reaction.messageId)).toEqual(['praise']);
+});

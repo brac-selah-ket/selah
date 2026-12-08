@@ -49,8 +49,24 @@ function kstToday(now: Date): string {
  * latest past one only when no such thread is open. So a template written into
  * a past week's thread normally never reaches the sheet, and the reply says so.
  */
+function describeSkip(preview: PrefillResult['preview']): string | null {
+  switch (preview.skipReason) {
+    case 'out-of-plan-year':
+      return `이 주일은 연간계획(${preview.planYear}년) 범위 밖이에요. 아무것도 올리지 않았어요.`;
+    case 'plan-year-unknown':
+      return '연간계획 시트에서 연도를 정할 수 없어서(시작일이 있는 행이 없거나 연도가 엇갈림) 아무것도 올리지 않았어요.';
+    case 'missing-config':
+      return `연간계획 기능이 꺼져 있어요. ${describePlanError('missing-config')}`;
+    case null:
+      return null;
+  }
+}
+
 export function describePrefillResult(result: PrefillResult, now = new Date()): string {
   const { preview } = result;
+  const skip = describeSkip(preview);
+  if (skip) return `연간계획 반영 (${preview.sundayDate} 주일)\n- ${skip}`;
+
   const lines = [
     `연간계획 반영 (${preview.sundayDate} 주일)`,
     `- 템플릿: ${result.template.result}`,

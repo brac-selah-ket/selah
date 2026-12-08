@@ -16,7 +16,7 @@ vi.mock('@/lib/discord-sync/discord-client', () => {
     getOwnBotUserId: call('getOwnBotUserId'),
     sendChannelMessage: call('sendChannelMessage'),
     editThreadMessage: call('editThreadMessage'),
-    removeOwnMessageReaction: call('removeOwnMessageReaction'),
+    deleteChannelMessage: call('deleteChannelMessage'),
   };
 });
 vi.mock('@/lib/discord-sync/google-sheets', () => ({ readSpreadsheetValues }));
@@ -44,7 +44,7 @@ test('reads the bot tab by name from the plan spreadsheet', async () => {
   assert.deepEqual(readSpreadsheetValues.mock.calls[0], ['plan-sheet', "'연간계획_봇'"]);
 });
 
-test('send, then skip, then edit: the thread never collects duplicate bot messages', async () => {
+test('send, then skip, then replace: the thread never collects duplicate bot messages', async () => {
   const first = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   assert.equal(first.template.result, 'sent');
   assert.equal(first.comment.result, 'sent');
@@ -64,30 +64,27 @@ test('send, then skip, then edit: the thread never collects duplicate bot messag
   readSpreadsheetValues.mockResolvedValue(changed);
 
   const third = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
-  assert.equal(third.template.result, 'edited');
+  assert.equal(third.template.result, 'replaced');
   assert.equal(third.comment.result, 'edited');
   assert.equal(fake.botMessages(THREAD).length, 2);
-  assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-20\n제목: 예수는 그리스도');
+  assert.equal(fake.botMessages(THREAD).find((message) => message.id === third.template.messageId)?.content, '말씀: 마 16:13-20\n제목: 예수는 그리스도');
 });
 
-test('an edited template that was already parsed is handed back to parse-comments', async () => {
+test('a template whose values change is replaced by a fresh message, so the old text never sits unparsed', async () => {
   const first = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   await fake.addMessageReaction(THREAD, first.template.messageId!, '✅');
-
-  const changed = structuredClone(PLAN_VALUES);
-  const worshipRow = changed.findIndex((row) => row.includes('w-0103'));
-  changed[worshipRow][changed[0].indexOf('제목')] = '마 16:13-20\n“예수는 그리스도”';
-  readSpreadsheetValues.mockResolvedValue(changed);
+  readSpreadsheetValues.mockResolvedValue(changedTitle('마 16:13-20\n“예수는 그리스도”'));
 
   const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
-  assert.equal(result.reparse, true);
-  // Reactions first, edit second.
-  assert.deepEqual(
-    fake.calls.slice(-3).map((call) => call.op),
-    ['unreact', 'edit', 'edit'],
-  );
-  assert.deepEqual(fake.calls.at(-3), { op: 'unreact', channelId: THREAD, messageId: first.template.messageId, emoji: '✅' });
-  assert.deepEqual(fake.botMessages(THREAD)[0].reactions, []);
+  assert.equal(result.template.result, 'replaced');
+  assert.equal(result.sheetPending, true);
+  // Delete first, then send: never an old template without its ✅.
+  assert.deepEqual(fake.calls.slice(-3).map((call) => call.op), ['delete', 'send', 'edit']);
+  assert.equal(fake.calls.at(-3)?.messageId, first.template.messageId);
+  const fresh = fake.botMessages(THREAD).find((message) => message.id === result.template.messageId)!;
+  assert.equal(fresh.content, '말씀: 마 16:13-20\n제목: 예수는 그리스도');
+  assert.equal(fresh.reactions, undefined);
+  assert.equal(fake.botMessages(THREAD).some((message) => message.id === first.template.messageId), false);
 });
 
 test('what a person typed stays theirs', async () => {
@@ -120,9 +117,10 @@ test('an unreadable plan leaves a ⚠️ comment and no template', async () => {
   assert.match(fake.botMessages(THREAD)[0].content, /^⚠️ 연간계획 .*\n.*\n사유: 시트를 읽지 못했어요\(권한 또는 네트워크\)\./);
   assert.doesNotMatch(fake.botMessages(THREAD)[0].content, /403|PERMISSION/);
 
+  // An unset sheet id is "feature off", not a failure: the earlier ⚠️ is left as it is.
   const missing = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan({}));
-  assert.equal(missing.comment.result, 'edited');
-  assert.match(fake.botMessages(THREAD)[0].content, /GOOGLE_PLAN_SHEET_ID가 설정되지 않았어요/);
+  assert.equal(missing.comment.result, 'skipped');
+  assert.match(fake.botMessages(THREAD)[0].content, /사유: 시트를 읽지 못했어요/);
 });
 
 test('a sheet outage does not wipe a comment an earlier run filled in', async () => {
@@ -144,37 +142,41 @@ function changedTitle(title: string) {
   return changed;
 }
 
-test('a failed reaction removal leaves the old template, and the next run converges', async () => {
+test('a failed delete keeps the old template, a failed send leaves none, and the next run converges', async () => {
   const first = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   await fake.addMessageReaction(THREAD, first.template.messageId!, '✅');
   readSpreadsheetValues.mockResolvedValue(changedTitle('마 16:13-20\n“예수는 그리스도”'));
+  const templates = () => fake.botMessages(THREAD).filter((message) => message.content.startsWith('말씀:'));
 
-  const unreact = vi.spyOn(fake, 'removeOwnMessageReaction').mockRejectedValueOnce(new Error('429'));
+  const deleteFails = vi.spyOn(fake, 'deleteChannelMessage').mockRejectedValueOnce(new Error('429'));
   await assert.rejects(prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV)));
-  // Nothing half-done: old text, old ✅, so the difference is still visible.
-  assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들');
-  assert.equal(fake.botMessages(THREAD)[0].reactions?.[0]?.emoji?.name, '✅');
+  // Old text with its old ✅: nothing for parse-comments to re-read.
+  assert.deepEqual(templates().map((message) => message.content), ['말씀: 마 16:13-19\n제목: 예수, 그리스도 하나님의 아들']);
+  assert.equal(templates()[0].reactions?.[0]?.emoji?.name, '✅');
+  deleteFails.mockRestore();
+
+  const sendFails = vi.spyOn(fake, 'sendChannelMessage').mockRejectedValueOnce(new Error('500'));
+  await assert.rejects(prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV)));
+  assert.deepEqual(templates(), []);
+  sendFails.mockRestore();
 
   const retry = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
-  assert.equal(retry.template.result, 'edited');
-  assert.equal(retry.reparse, true);
-  assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-20\n제목: 예수는 그리스도');
-  assert.deepEqual(fake.botMessages(THREAD)[0].reactions, []);
-  unreact.mockRestore();
+  assert.equal(retry.template.result, 'sent');
+  assert.equal(retry.sheetPending, true);
+  assert.deepEqual(templates().map((message) => message.content), ['말씀: 마 16:13-20\n제목: 예수는 그리스도']);
 });
 
-test('a template that only lost a key keeps its ✅ and is not re-parsed', async () => {
+test('a template that only lost a key is edited in place, keeps its ✅ and is not re-parsed', async () => {
   const first = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   await fake.addMessageReaction(THREAD, first.template.messageId!, '✅');
   fake.human(THREAD, '제목: 사람이 정한 제목');
 
   const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   assert.equal(result.template.result, 'edited');
-  assert.equal(result.reparse, false);
   assert.equal(result.sheetPending, false);
   assert.equal(fake.botMessages(THREAD)[0].content, '말씀: 마 16:13-19');
   assert.equal(fake.botMessages(THREAD)[0].reactions?.[0]?.emoji?.name, '✅');
-  assert.equal(fake.calls.some((call) => call.op === 'unreact'), false);
+  assert.equal(fake.calls.some((call) => call.op === 'delete'), false);
 });
 
 test('a thread with a full page of messages gets no template, so nothing out of sight is duplicated or overridden', async () => {
@@ -198,7 +200,20 @@ test('another bot\'s 말씀/제목 message is never edited once the bot knows it
 test('without its own user id the bot falls back to treating any bot message as its own', async () => {
   fake.ownBotId = null;
   fake.otherBot(THREAD, '제목: 다른 봇이 쓴 줄');
+  const otherId = fake.messages.get(THREAD)![0].id;
   const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
-  assert.equal(result.template.result, 'edited');
-  assert.equal(result.template.messageId, fake.messages.get(THREAD)![0].id);
+  // The other bot's line is taken for the bot's own template and replaced.
+  assert.equal(result.template.result, 'replaced');
+  assert.deepEqual(fake.calls[0], { op: 'delete', channelId: THREAD, messageId: otherId });
+});
+
+test('out of the plan year or without config, prefill touches nothing', async () => {
+  const december = await prefillAnnualPlan('thread-1227', '2026-12-27', await loadAnnualPlan(ENV));
+  assert.equal(december.preview.skipReason, 'out-of-plan-year');
+  assert.deepEqual([december.template.result, december.comment.result], ['skipped', 'skipped']);
+
+  const unset = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan({}));
+  assert.equal(unset.preview.skipReason, 'missing-config');
+  assert.deepEqual([unset.template.result, unset.comment.result], ['skipped', 'skipped']);
+  assert.deepEqual(fake.calls, []);
 });

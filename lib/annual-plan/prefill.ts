@@ -1,12 +1,11 @@
 import { extractWorshipData } from '@/lib/discord-parser';
 import { isOwnBotAuthor, isPlanTemplateMessage } from '@/lib/discord-sync/bot-template-message';
-import { PROCESSED_REACTIONS } from '@/lib/discord-sync/cron-state';
 import {
   THREAD_MESSAGE_PAGE_SIZE,
+  deleteChannelMessage,
   editThreadMessage,
   getOwnBotUserId,
   getThreadMessages,
-  removeOwnMessageReaction,
   sendChannelMessage,
   type DiscordMessage,
 } from '@/lib/discord-sync/discord-client';
@@ -21,7 +20,8 @@ import {
   type ThreadContext,
 } from '@/lib/annual-plan/plan';
 
-export type SlotResult = 'sent' | 'edited' | 'skipped';
+/** `replaced`: the old template was deleted and a new one sent, because its 말씀/제목 values changed. */
+export type SlotResult = 'sent' | 'edited' | 'replaced' | 'skipped';
 
 export interface SlotOutcome {
   result: SlotResult;
@@ -31,8 +31,6 @@ export interface SlotOutcome {
 export interface PrefillResult {
   template: SlotOutcome;
   comment: SlotOutcome;
-  /** True when an already-parsed template got new values and was handed back to parse-comments. */
-  reparse: boolean;
   /** The template now carries 말씀/제목 values parse-comments has not written yet. */
   sheetPending: boolean;
   preview: PrefillPreview;
@@ -89,16 +87,6 @@ async function upsertSlot(threadId: string, existing: DiscordMessage | null, con
   return { result: 'edited', messageId: existing.id };
 }
 
-function ownProcessedReactions(message: DiscordMessage): string[] {
-  return (message.reactions ?? [])
-    .filter(
-      (reaction) =>
-        reaction.me === true &&
-        PROCESSED_REACTIONS.includes(reaction.emoji?.name as (typeof PROCESSED_REACTIONS)[number]),
-    )
-    .map((reaction) => reaction.emoji?.name as string);
-}
-
 /**
  * True when a key the new template still carries gets a different value. A
  * template that only lost a key (a person typed it) re-parses to the same
@@ -115,35 +103,34 @@ export function templateValuesChanged(previous: string, next: string): boolean {
 
 /**
  * parse-comments skips any message carrying the bot's own ✅/☑️, so a template
- * with new values would never reach the DB sheet. Dropping those reactions
- * hands it back to parse-comments, which stays the one writer of the sheet.
+ * whose values change is replaced, not edited: the old one is deleted, then a
+ * fresh one is sent. The fresh message has no reaction, so parse-comments
+ * reads it, and the old text is never left visible without its ✅ (where it
+ * could be read again over a value a person typed since).
  *
- * The reactions go first, the edit second. If removing them fails, the
- * template keeps its old text, so the next run sees the difference and tries
- * again. The other order left new text under an old ✅ that no rerun touched.
+ * If the delete fails, the old template stays as it was and the next run tries
+ * again. If the send fails, there is no template and the next run sends one.
+ * A template that only lost a key (a person typed it) is edited in place and
+ * keeps its ✅, since its remaining values are already in the sheet.
  */
 async function upsertTemplate(
   threadId: string,
   existing: DiscordMessage | null,
   content: string,
-): Promise<{ outcome: SlotOutcome; reparse: boolean; sheetPending: boolean }> {
+): Promise<{ outcome: SlotOutcome; sheetPending: boolean }> {
   if (!existing) {
-    return { outcome: await upsertSlot(threadId, existing, content), reparse: false, sheetPending: true };
+    return { outcome: await upsertSlot(threadId, existing, content), sheetPending: true };
   }
   if (existing.content.trim() === content.trim()) {
-    return { outcome: await upsertSlot(threadId, existing, content), reparse: false, sheetPending: false };
+    return { outcome: await upsertSlot(threadId, existing, content), sheetPending: false };
+  }
+  if (!templateValuesChanged(existing.content, content)) {
+    return { outcome: await upsertSlot(threadId, existing, content), sheetPending: false };
   }
 
-  const valuesChanged = templateValuesChanged(existing.content, content);
-  const reactions = valuesChanged ? ownProcessedReactions(existing) : [];
-  for (const emoji of reactions) {
-    await removeOwnMessageReaction(threadId, existing.id, emoji);
-  }
-  return {
-    outcome: await upsertSlot(threadId, existing, content),
-    reparse: reactions.length > 0,
-    sheetPending: valuesChanged,
-  };
+  await deleteChannelMessage(threadId, existing.id);
+  const sent = await sendChannelMessage(threadId, content);
+  return { outcome: { result: 'replaced', messageId: sent.id }, sheetPending: true };
 }
 
 /**
@@ -164,19 +151,28 @@ export async function prefillAnnualPlan(
   const preview = previewPrefill(sundayIso, loaded, messages, ownBotId);
 
   const existingTemplate = findOwnBotMessage(messages, ownBotId, isPlanTemplateMessage);
-  let template: SlotOutcome = { result: 'skipped', messageId: existingTemplate?.id ?? null };
-  let reparse = false;
-  let sheetPending = false;
-  if (preview.template) {
-    ({ outcome: template, reparse, sheetPending } = await upsertTemplate(threadId, existingTemplate, preview.template));
+  const existingComment = findOwnBotMessage(messages, ownBotId, isPlanCommentMessage);
+  if (preview.skipReason || preview.comment === null) {
+    // Out of the plan's year, or the feature is not configured: the thread is not ours to touch.
+    return {
+      template: { result: 'skipped', messageId: existingTemplate?.id ?? null },
+      comment: { result: 'skipped', messageId: existingComment?.id ?? null },
+      sheetPending: false,
+      preview,
+    };
   }
 
-  const existingComment = findOwnBotMessage(messages, ownBotId, isPlanCommentMessage);
+  let template: SlotOutcome = { result: 'skipped', messageId: existingTemplate?.id ?? null };
+  let sheetPending = false;
+  if (preview.template) {
+    ({ outcome: template, sheetPending } = await upsertTemplate(threadId, existingTemplate, preview.template));
+  }
+
   // A sheet outage should not wipe a comment an earlier run filled in correctly.
   const keepEarlierComment = !loaded.ok && existingComment !== null && !existingComment.content.startsWith('⚠️');
   const comment = keepEarlierComment
     ? { result: 'skipped' as const, messageId: existingComment.id }
     : await upsertSlot(threadId, existingComment, preview.comment);
 
-  return { template, comment, reparse, sheetPending, preview };
+  return { template, comment, sheetPending, preview };
 }

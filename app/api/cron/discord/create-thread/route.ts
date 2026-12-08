@@ -122,7 +122,7 @@ async function reportWarningsToThread(threadId: string, warnings: string[]): Pro
 interface PrefillSummary {
   template: PrefillResult['template']['result'] | null;
   comment: PrefillResult['comment']['result'] | null;
-  reparse: boolean;
+  skipReason: string | null;
   matchedRowIds: string[];
   planError: string | null;
   error: string | null;
@@ -132,15 +132,19 @@ interface PrefillSummary {
  * Fills the week's 말씀/제목 and plan comment from the annual plan. Like the
  * dropdowns, it decorates a thread that already exists, so it never fails the
  * run: a sheet that cannot be read leaves a ⚠️ comment, and a Discord error is
- * only reported in the response.
+ * only reported in the response. With GOOGLE_PLAN_SHEET_ID unset the feature is
+ * off: nothing goes into the thread, only the log and this response say so.
  */
 async function prefillThread(threadId: string, sundayIso: string): Promise<PrefillSummary> {
   try {
     const result = await prefillAnnualPlan(threadId, sundayIso);
+    if (result.preview.skipReason) {
+      console.info(`${LOG_PREFIX} annual plan prefill skipped: ${result.preview.skipReason}`);
+    }
     return {
       template: result.template.result,
       comment: result.comment.result,
-      reparse: result.reparse,
+      skipReason: result.preview.skipReason,
       matchedRowIds: result.preview.matchedRowIds,
       planError: result.preview.planError,
       error: null,
@@ -150,7 +154,7 @@ async function prefillThread(threadId: string, sundayIso: string): Promise<Prefi
     return {
       template: null,
       comment: null,
-      reparse: false,
+      skipReason: null,
       matchedRowIds: [],
       planError: null,
       error: `Annual plan prefill failed: ${toMessage(error)}`,
