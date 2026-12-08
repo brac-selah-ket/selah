@@ -164,9 +164,12 @@ function memoryStore(initial: WorshipPrepNotificationRecord[] = []) {
       records.set(key, { ...record });
       return { ...record };
     },
+    // Same guard as the Turso UPDATE: only a failed row, or a pending one past the stale cutoff, is claimable.
     async claimExisting(existing, input) {
       writes.push('claim');
       const record = [...records.values()].find((entry) => entry.id === existing.id)!;
+      const stale = record.status === 'pending' && (!record.lastAttemptAt || record.lastAttemptAt <= input.staleCutoff);
+      if (record.status !== 'failed' && !stale) return null;
       Object.assign(record, { status: 'pending', threadId: input.threadId, attempts: input.attempts, lastAttemptAt: input.now });
       return { ...record };
     },
@@ -222,7 +225,7 @@ describe('runPlanReminders', () => {
       const d = deps({}, memory);
       const result = await runPlanReminders({ now: kst('2027-01-30 12:05'), dryRun: false, env: ENV, deps: d.all });
       expect(d.send).not.toHaveBeenCalled();
-      expect(result.items[0].outcome).toBe(status === 'sent' ? 'already-sent' : 'recent-pending');
+      expect(result.items[0].outcome).toBe(status === 'sent' ? 'already-sent' : 'pending');
     }
   });
 
@@ -244,6 +247,33 @@ describe('runPlanReminders', () => {
     const result = await runPlanReminders({ now: kst('2027-01-30 13:00'), dryRun: false, env: ENV, deps: { ...failing.all, send } });
     expect(send).not.toHaveBeenCalled();
     expect(result.items[0]).toMatchObject({ outcome: 'max-attempts', attempts: REMINDER_MAX_ATTEMPTS });
+  });
+
+  test('a pending row is never reclaimed, however old: it may already have gone out', async () => {
+    const memory = memoryStore([record(MISSION_D1.type, MISSION_D1.sundayDate, { status: 'pending', lastAttemptAt: kst('2027-01-30 12:00') })]);
+    const d = deps({}, memory);
+    const result = await runPlanReminders({ now: kst('2027-01-30 13:00'), dryRun: false, env: ENV, deps: d.all });
+    expect(d.send).not.toHaveBeenCalled();
+    expect(result.items[0].outcome).toBe('pending');
+    expect(memory.writes).toEqual([]);
+  });
+
+  test('sent but not recorded stays pending and is not sent again next run', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const memory = memoryStore();
+    const markSent = vi.fn(async () => { throw new Error('turso down'); });
+    const d = deps({ store: { ...memory.store, markSent } }, memory);
+
+    const first = await runPlanReminders({ now: kst('2027-01-30 12:05'), dryRun: false, env: ENV, deps: d.all });
+    expect(d.send).toHaveBeenCalledOnce();
+    expect(first.success).toBe(false);
+    expect(first.counts).toMatchObject({ sent: 0, unrecorded: 1, failed: 0 });
+    expect(first.items[0]).toMatchObject({ outcome: 'sent-unrecorded', messageId: 'msg-1' });
+    expect(memory.records.get(`${MISSION_D1.sundayDate}|${MISSION_D1.type}`)?.status).toBe('pending');
+
+    const second = await runPlanReminders({ now: kst('2027-01-30 12:35'), dryRun: false, env: ENV, deps: d.all });
+    expect(d.send).toHaveBeenCalledOnce();
+    expect(second.items[0].outcome).toBe('pending');
   });
 
   test('a failed send retries and succeeds within the window', async () => {

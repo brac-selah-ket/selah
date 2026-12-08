@@ -111,8 +111,11 @@
   - `type` = `plan_reminder:` + `sha1("<대표 제목>|<시작일 또는 빈 값>|<오프셋 토큰 정규화>")` 앞 16자. 정규화 = 앞뒤 공백 제거, 연속 공백 하나로, 대문자.
   - `sunday_date` = 대표 레코드의 기준 주일, 기존 `ppt_ready`와 같은 `YYMMDD`. 시작일이 있으면 그 날이 든 월~일 주의 주일(시작일이 주일이면 그 날), 없으면 연간계획 연도의 (월, 주차) 주일(주차 n = 7n-6..7n일 중 주일), 둘 다 안 되면 발송일이 든 주의 주일.
   - `thread_id` = 채널 id(`DISCORD_COMMUNITY_CHANNEL_ID`), `message_id` = 보낸 메시지 id.
-  - `sent`면 건너뛰고, 10분 안의 `pending`도 건너뛴다(동시 실행).
-- **실패 기록·재시도**: 디스코드 전송이 실패하면 `status=failed`로 남긴다. `attempts`·`last_attempt_at`은 claim 때 올라가 있다. 유예창 안의 다음 실행이 다시 잡아 보내고, `attempts >= 3`(`REMINDER_MAX_ATTEMPTS`)인 `failed`는 더 시도하지 않는다. 5단계 운영 알림은 `type LIKE 'plan_reminder:%' AND status = 'failed'`로 모으면 된다. 응답은 실패가 하나라도 있으면 `success: false`(500).
+  - `sent`면 건너뛴다. `pending`도 **나이와 무관하게** 건너뛴다(`ppt_ready`의 10분 stale 재claim을 쓰지 않음). 전송 뒤 `markSent` 전에 실행이 끊겼으면 이미 나갔을 수 있어서다. 공용 claim 헬퍼는 그대로 두고 이 크론의 사전 검사에서 막는다.
+- **실패 기록·재시도**: 디스코드 전송이 실패할 때만 `status=failed`로 남긴다. `attempts`·`last_attempt_at`은 claim 때 올라가 있다. 유예창 안의 다음 실행이 `failed`를 다시 잡아 보내고, `attempts >= 3`(`REMINDER_MAX_ATTEMPTS`)이면 더 시도하지 않는다.
+- **보냈지만 기록 실패**: 전송은 됐는데 `markSent`가 실패하면 `failed`로 바꾸지 않고 `pending`으로 둔다. 응답 outcome은 `sent-unrecorded`(`messageId` 포함), 다음 실행은 그 `pending`을 건너뛰어 다시 보내지 않는다.
+- **5단계 집계 조건**: `type LIKE 'plan_reminder:%' AND (status = 'failed' OR (status = 'pending' AND last_attempt_at < now - 1시간))`. 오래된 `pending`은 "나갔는지 모르는 리마인드"다.
+- DB 자체가 실패해서(`get`·claim이 던짐) 행을 남기지 못한 실패는 크론 응답(500)·로그로만 확인된다. 응답은 `failed` 또는 `sent-unrecorded`가 하나라도 있으면 `success: false`(500).
 - **메시지**: 한 줄. `📅 내일 1/3(일) 신입생환영회`, `📅 오늘 …`, `📅 1/31(일)~2/5(금) 캄보디아 선교 — 7일 남았어요`. 시작일이 없으면 `📅 <제목> — 리마인드 D-3`. 제목은 `safeText`로 거르고 300자에서 자른다.
 - **멘션**: 기본 `allowed_mentions: { parse: [] }`. **큰 행사 D-1**만 `<@&DISCORD_PLAN_REMINDER_ROLE_ID>`를 앞에 붙이고 `allowed_mentions: { parse: [], roles: [id] }`로 보낸다(`sendChannelMessage`의 `roleIds` 옵션).
   - 큰 행사 = 대표 제목(공백 무시)에 `수련회`·`특별예배`·`연합예배`·`선교` 중 하나(`BIG_EVENT_KEYWORDS`).
@@ -121,7 +124,13 @@
 - **꺼짐**: `GOOGLE_PLAN_SHEET_ID` 또는 `DISCORD_COMMUNITY_CHANNEL_ID`가 없으면 시트도 안 읽고 `skipReason: 'missing-config'`. 연도를 정할 수 없으면 `'plan-year-unknown'`. 시트 읽기 실패는 응답(`planError`)과 로그에만 남기고 채널에 ⚠️를 보내지 않는다.
 - **dryRun**: `?dryRun=true`는 보낼 목록(대표 id, 원본행, 발송시각, type, sunday_date, 멘션 여부, 텍스트)만 돌려준다. 디스코드 전송·DB 읽기/쓰기 없음. `?now=<ISO>`는 dryRun에서만 기준 시각을 덮어쓴다.
 - 📣-공지사항·#임원에는 쓰지 않는다.
-- **알려진 한계**: 시트에서 대표 제목·시작일·오프셋을 고치면 type이 바뀌어 같은 리마인드가 한 번 더 갈 수 있다(유예창 안일 때만). 대표 레코드가 바뀌는 경우(활동 행 추가/삭제)도 같다.
+- **알려진 한계**:
+  - 원칙: 리마인드는 **한 번 더 가는 것보다 한 번 빠지는 쪽**을 고른다. 그래서 전송 직후 실행이 끊기거나 기록이 실패한 건은 실제로 안 나갔어도 다시 보내지 않고, 5단계에서 사람이 확인한다.
+  - 실행 안의 그룹 키는 (원본행, 발송시각)이지만 실행 사이 dedupe 키는 (기준 주일, 대표 제목|시작일|오프셋 해시)다.
+    - 시트에서 대표 제목·시작일·오프셋을 고치면 type이 바뀌어 같은 리마인드가 한 번 더 갈 수 있다(유예창 안일 때만). 대표 레코드가 바뀌는 경우(활동 행 추가/삭제)도 같다.
+    - 반대로 원본행이 다른데 대표 제목·시작일·오프셋이 같으면 같은 type이 되어 한 건만 나간다.
+  - `원본행` 열이 통째로 비면 레코드마다 따로 보낸다(로그에 경고 한 줄).
+  - `선교` 키워드는 `선교헌금`처럼 행사가 아닌 제목에도 걸린다(단순 키워드 규칙).
 
 ### 4. 주간 브리핑 — 토 20:00 KST
 

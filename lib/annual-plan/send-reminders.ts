@@ -17,8 +17,12 @@ export type ReminderRunSkipReason = 'missing-config' | 'plan-year-unknown';
 export type ReminderOutcome =
   | 'would-send'
   | 'sent'
+  /** Discord took the message but marking it sent failed; the row stays `pending`, so it is never sent again. */
+  | 'sent-unrecorded'
   | 'failed'
   | 'already-sent'
+  /** An earlier run claimed it and never recorded the result. It may have gone out, so it is not sent again. */
+  | 'pending'
   | 'recent-pending'
   | 'lost-race'
   | 'max-attempts';
@@ -41,6 +45,8 @@ export interface ReminderRunResult {
   counts: {
     due: number;
     sent: number;
+    /** Sent, but the DB still says `pending`. */
+    unrecorded: number;
     failed: number;
     skipped: number;
     unresolved: number;
@@ -81,7 +87,7 @@ function emptyResult(now: Date, dryRun: boolean): ReminderRunResult {
     skipReason: null,
     planError: null,
     planYear: null,
-    counts: { due: 0, sent: 0, failed: 0, skipped: 0, unresolved: 0, malformed: 0, outOfYear: 0 },
+    counts: { due: 0, sent: 0, unrecorded: 0, failed: 0, skipped: 0, unresolved: 0, malformed: 0, outOfYear: 0 },
     items: [],
   };
 }
@@ -102,8 +108,14 @@ async function sendOne(
     ...extra,
   });
 
+  // Unlike ppt_ready, a pending row is never reclaimed however old it is: a run
+  // that died between the send and markSent may already have posted, and a
+  // reminder missed once beats one posted twice. The ops alert counts old
+  // pending rows alongside failed ones.
   const existing = await deps.store.get(reminder.sundayDate, reminder.type);
-  if (existing?.status === 'failed' && existing.attempts >= REMINDER_MAX_ATTEMPTS) {
+  if (existing?.status === 'sent') return item('already-sent', { attempts: existing.attempts });
+  if (existing?.status === 'pending') return item('pending', { attempts: existing.attempts });
+  if (existing && existing.attempts >= REMINDER_MAX_ATTEMPTS) {
     return item('max-attempts', { attempts: existing.attempts });
   }
 
@@ -118,15 +130,23 @@ async function sendOne(
     attempts: claim.record.attempts,
     lastAttemptAt: claim.record.lastAttemptAt ?? now,
   };
+  let messageId: string;
   try {
     const roleIds = reminder.mention && roleId ? [roleId] : [];
-    const sent = await deps.send(channelId, reminder.text, { roleIds });
-    await markWorshipPrepNotificationSentWithStore(deps.store, reference, sent.id, now);
-    return item('sent', { messageId: sent.id, attempts: reference.attempts });
+    messageId = (await deps.send(channelId, reminder.text, { roleIds })).id;
   } catch (error) {
     console.error(`${LOG_PREFIX} send failed`, reminder.type, toMessage(error));
     await markWorshipPrepNotificationFailedWithStore(deps.store, reference, now);
     return item('failed', { attempts: reference.attempts, error: toMessage(error) });
+  }
+
+  try {
+    await markWorshipPrepNotificationSentWithStore(deps.store, reference, messageId, now);
+    return item('sent', { messageId, attempts: reference.attempts });
+  } catch (error) {
+    // The message is out. Marking it failed would let the next run post it again.
+    console.error(`${LOG_PREFIX} sent but not recorded`, reminder.type, messageId, toMessage(error));
+    return item('sent-unrecorded', { messageId, attempts: reference.attempts, error: toMessage(error) });
   }
 }
 
@@ -159,6 +179,11 @@ export async function runPlanReminders({ now, dryRun, env = process.env, deps: o
     return { ...result, skipReason: 'plan-year-unknown' };
   }
 
+  const scheduled = plan.rows.filter((row) => row.sendTimes);
+  if (scheduled.length > 0 && scheduled.every((row) => !row.sourceRow)) {
+    console.warn(`${LOG_PREFIX} 원본행 is empty on every scheduled row; reminders are grouped per record, not per source line`);
+  }
+
   const roleId = env.DISCORD_PLAN_REMINDER_ROLE_ID?.trim() || null;
   const planned = planReminders({ rows: plan.rows, planYear: year, now, roleId });
   result.planYear = year;
@@ -189,10 +214,11 @@ export async function runPlanReminders({ now, dryRun, env = process.env, deps: o
     }
     result.items.push(item);
     if (item.outcome === 'sent') result.counts.sent += 1;
+    else if (item.outcome === 'sent-unrecorded') result.counts.unrecorded += 1;
     else if (item.outcome === 'failed') result.counts.failed += 1;
     else result.counts.skipped += 1;
   }
 
-  result.success = result.counts.failed === 0;
+  result.success = result.counts.failed === 0 && result.counts.unrecorded === 0;
   return result;
 }
