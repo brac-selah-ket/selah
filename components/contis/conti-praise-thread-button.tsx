@@ -74,7 +74,7 @@ export function ContiPraiseThreadButton({
   }
 
   return (
-    <div className="inline-flex items-center gap-2">
+    <div className="inline-flex items-center gap-2 max-xl:flex-wrap">
       <Tooltip>
         <TooltipTrigger
           render={
@@ -97,6 +97,9 @@ export function ContiPraiseThreadButton({
         </TooltipTrigger>
         {disabledReason && <TooltipContent>{disabledReason}</TooltipContent>}
       </Tooltip>
+      {disabledReason && (
+        <span className="text-xs text-muted-foreground xl:hidden">{disabledReason}</span>
+      )}
       {!iconOnly && lastSentAt && (
         <span className="hidden text-xs text-muted-foreground sm:inline">
           {formatLastSentAt(lastSentAt)}

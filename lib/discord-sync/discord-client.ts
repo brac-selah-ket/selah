@@ -1,3 +1,4 @@
+import { DiscordConfigError, DiscordHttpError } from '@/lib/discord-sync/discord-errors';
 import { fetchWithTimeout } from '@/lib/http/fetch-with-timeout';
 
 const DISCORD_API_BASE = 'https://discord.com/api/v10';
@@ -77,10 +78,50 @@ export function toSelectOptions(options: DiscordSelectOption[]): DiscordSelectOp
   }));
 }
 
+export const DISCORD_MESSAGE_LIMIT = 2000;
+
+/**
+ * Splits text into messages Discord accepts, breaking at line ends where it can
+ * and inside a line only when that line alone is over the limit.
+ */
+export function splitDiscordMessage(content: string, limit = DISCORD_MESSAGE_LIMIT): string[] {
+  const parts: string[] = [];
+  let current: string | null = null;
+
+  for (const line of content.split('\n')) {
+    for (const piece of hardWrap(line, limit)) {
+      const candidate: string = current === null ? piece : `${current}\n${piece}`;
+      if (candidate.length <= limit) {
+        current = candidate;
+      } else {
+        parts.push(current ?? '');
+        current = piece;
+      }
+    }
+  }
+  if (current !== null) parts.push(current);
+
+  return parts.filter((part) => part.trim().length > 0);
+}
+
+function hardWrap(line: string, limit: number): string[] {
+  const pieces: string[] = [];
+  let rest = line;
+  while (rest.length > limit) {
+    let cut = limit;
+    // Never split a surrogate pair, or an emoji turns into two broken characters.
+    if (cut > 1 && /[\uDC00-\uDFFF]/.test(rest[cut])) cut -= 1;
+    pieces.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  pieces.push(rest);
+  return pieces;
+}
+
 function getBotToken(): string {
   const token = process.env.DISCORD_BOT_TOKEN;
   if (!token) {
-    throw new Error('DISCORD_BOT_TOKEN is not set');
+    throw new DiscordConfigError('DISCORD_BOT_TOKEN is not set');
   }
   return token;
 }
@@ -95,7 +136,7 @@ function getHeaders(): HeadersInit {
 async function parseDiscordResponse<T>(response: Response, errorPrefix: string): Promise<T> {
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(`${errorPrefix}: ${response.status} ${body}`);
+    throw new DiscordHttpError(`${errorPrefix}: ${response.status} ${body}`, response.status);
   }
   return response.json() as Promise<T>;
 }
@@ -161,13 +202,52 @@ export async function sendThreadMessage(threadId: string, content: string): Prom
   return parseDiscordResponse<{ id: string }>(response, 'Failed to send thread message');
 }
 
+/**
+ * Posts to a channel or thread with mentions disabled, so text a model wrote can never ping @everyone.
+ * `mentionEveryone` lets an `@everyone` in `content` ping; Discord's `everyone` parse also
+ * covers @here, so the caller must neutralize every @everyone/@here it did not put there itself.
+ */
+export async function sendChannelMessage(
+  channelId: string,
+  content: string,
+  options: { mentionEveryone?: boolean } = {},
+): Promise<{ id: string }> {
+  const allowedMentions = { parse: options.mentionEveryone ? ['everyone'] : [] };
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages`,
+    {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ content, allowed_mentions: allowedMentions }),
+    },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Send channel message' },
+  );
+
+  return parseDiscordResponse<{ id: string }>(response, 'Failed to send channel message');
+}
+
+/** Replaces the deferred reply of a slash command. Interaction tokens stop working 15 minutes after the command. */
+export async function editInteractionResponse(applicationId: string, interactionToken: string, content: string): Promise<void> {
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/webhooks/${encodeURIComponent(applicationId)}/${encodeURIComponent(interactionToken)}/messages/@original`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+    },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Edit interaction response' },
+  );
+
+  await parseDiscordResponse<unknown>(response, 'Failed to edit interaction response');
+}
+
 export async function editThreadMessage(threadId: string, messageId: string, content: string): Promise<{ id: string }> {
   const response = await fetchWithTimeout(
     `${DISCORD_API_BASE}/channels/${threadId}/messages/${messageId}`,
     {
       method: 'PATCH',
       headers: getHeaders(),
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
     },
     { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Edit thread message' },
   );
@@ -192,9 +272,12 @@ export async function archiveThread(threadId: string): Promise<void> {
   }
 }
 
+/** Discord's maximum page size; getThreadMessages returns at most this many, newest first. */
+export const THREAD_MESSAGE_PAGE_SIZE = 100;
+
 export async function getThreadMessages(threadId: string): Promise<DiscordMessage[]> {
   const response = await fetchWithTimeout(
-    `${DISCORD_API_BASE}/channels/${threadId}/messages?limit=100`,
+    `${DISCORD_API_BASE}/channels/${threadId}/messages?limit=${THREAD_MESSAGE_PAGE_SIZE}`,
     { method: 'GET', headers: getHeaders() },
     { timeoutMs: DISCORD_READ_TIMEOUT_MS, retries: 1, label: 'Fetch thread messages' },
   );
@@ -234,4 +317,46 @@ export async function getActiveForumThreads(guildId: string, parentChannelId: st
 
   const data = await parseDiscordResponse<DiscordThreadListResponse>(response, 'Failed to fetch active threads');
   return data.threads.filter((thread) => thread.parent_id === parentChannelId);
+}
+
+export async function deleteChannelMessage(channelId: string, messageId: string): Promise<void> {
+  const response = await fetchWithTimeout(
+    `${DISCORD_API_BASE}/channels/${channelId}/messages/${messageId}`,
+    { method: 'DELETE', headers: getHeaders() },
+    { timeoutMs: DISCORD_WRITE_TIMEOUT_MS, label: 'Delete channel message' },
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Failed to delete channel message: ${response.status} ${body}`);
+  }
+}
+
+let ownBotUserId: Promise<string> | null = null;
+
+/**
+ * selah's own bot user id, from GET /users/@me, read once per server instance.
+ * Returns null when Discord cannot say (no token, network, 5xx); callers then
+ * treat every bot message as their own, as before. A failure is not cached, so
+ * the next call tries again.
+ */
+export async function getOwnBotUserId(): Promise<string | null> {
+  ownBotUserId ??= (async () => {
+    const response = await fetchWithTimeout(
+      `${DISCORD_API_BASE}/users/@me`,
+      { method: 'GET', headers: getHeaders() },
+      { timeoutMs: DISCORD_READ_TIMEOUT_MS, retries: 1, label: 'Fetch own bot user' },
+    );
+    const user = await parseDiscordResponse<{ id?: string }>(response, 'Failed to fetch own bot user');
+    if (!user.id) throw new Error('Own bot user has no id');
+    return user.id;
+  })();
+
+  try {
+    return await ownBotUserId;
+  } catch (error) {
+    ownBotUserId = null;
+    console.warn('[discord] own bot user id unavailable; treating any bot message as ours', error instanceof Error ? error.message : error);
+    return null;
+  }
 }

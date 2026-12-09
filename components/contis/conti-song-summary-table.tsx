@@ -362,15 +362,15 @@ export function ContiSongSummaryTable({
 
   const showActions = mode === "action"
   const gridTemplateClass = showActions
-    ? "grid-cols-[3rem_1.2fr_5rem_5rem_minmax(12rem,1fr)_6rem_minmax(10rem,0.8fr)_9rem]"
-    : "grid-cols-[3rem_1.2fr_5rem_5rem_minmax(12rem,1fr)_6rem_minmax(10rem,0.8fr)]"
-  const tableMinWidthClass = showActions ? "min-w-[64rem]" : "min-w-[56rem]"
+    ? "grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_auto] xl:grid-cols-[3rem_1.2fr_5rem_5rem_minmax(12rem,1fr)_6rem_minmax(10rem,0.8fr)_9rem]"
+    : "grid-cols-[2rem_minmax(0,1fr)_minmax(0,1fr)_auto] xl:grid-cols-[3rem_1.2fr_5rem_5rem_minmax(12rem,1fr)_6rem_minmax(10rem,0.8fr)]"
+  const tableMinWidthClass = showActions ? "xl:min-w-[64rem]" : "xl:min-w-[56rem]"
 
   return (
-    <div className="overflow-x-auto rounded-lg border bg-card">
+    <div className="rounded-lg border bg-card xl:overflow-x-auto">
       <div className={tableMinWidthClass}>
         <div
-          className={`grid ${gridTemplateClass} gap-3 border-b bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground`}
+          className={`hidden xl:grid ${gridTemplateClass} gap-3 border-b bg-muted/40 px-3 py-2 text-xs font-semibold text-muted-foreground`}
         >
           <span>#</span>
           <span>곡</span>
@@ -403,7 +403,7 @@ export function ContiSongSummaryTable({
             <div key={item.key}>
               <div
                 className={cn(
-                  `grid ${gridTemplateClass} items-center gap-3 border-b px-3 py-3 text-sm last:border-b-0`,
+                  `grid ${gridTemplateClass} items-center gap-3 max-xl:gap-y-2 border-b px-3 py-3 text-sm last:border-b-0`,
                   showActions && "cursor-pointer hover:bg-muted/40",
                   isMashupItem(item) && "border-primary/20 bg-primary/5 py-4",
                 )}
@@ -412,7 +412,7 @@ export function ContiSongSummaryTable({
                 <span className="font-semibold text-primary">
                   {index + 1}
                 </span>
-                <span className="min-w-0">
+                <span className="min-w-0 max-xl:col-span-2">
                   <span className="flex min-w-0 items-center gap-2">
                     {isMashupItem(item) && <Badge variant="key">매시업</Badge>}
                     <span className="truncate font-medium">{item.displayTitle}</span>
@@ -437,7 +437,7 @@ export function ContiSongSummaryTable({
                     </button>
                   )}
                 </span>
-                <span className="flex min-w-0 flex-wrap gap-1">
+                <span className="flex min-w-0 flex-wrap gap-1 max-xl:col-start-2 max-xl:row-start-2">
                   {keys.length > 0
                     ? keys.map((key, keyIndex) => (
                         <Badge key={`${key}-${keyIndex}`} variant="key">
@@ -446,7 +446,7 @@ export function ContiSongSummaryTable({
                       ))
                     : "-"}
                 </span>
-                <span className="flex min-w-0 flex-wrap gap-1">
+                <span className="flex min-w-0 flex-wrap gap-1 max-xl:col-start-3 max-xl:row-start-2">
                   {tempos.length > 0
                     ? tempos.map((tempo, tempoIndex) => (
                         <Badge key={`${tempo}-${tempoIndex}`} variant="tempo">
@@ -455,14 +455,14 @@ export function ContiSongSummaryTable({
                       ))
                     : "-"}
                 </span>
-                <span className="min-w-0 truncate text-muted-foreground">
+                <span className="min-w-0 truncate text-muted-foreground max-xl:col-span-3 max-xl:col-start-2 max-xl:row-start-3">
                   {getItemSectionSummary(item)}
                 </span>
-                <span className="min-w-0 truncate text-muted-foreground">
+                <span className="min-w-0 truncate text-muted-foreground max-xl:col-start-2 max-xl:row-start-4">
                   {presetName ?? "-"}
                 </span>
                 <span
-                  className="min-w-0 truncate text-muted-foreground"
+                  className="min-w-0 truncate text-muted-foreground max-xl:col-span-2 max-xl:col-start-3 max-xl:row-start-4"
                   onClick={showActions ? stopRowClick : undefined}
                 >
                   <YouTubeReferenceLink
@@ -473,7 +473,7 @@ export function ContiSongSummaryTable({
                   />
                 </span>
                 {showActions && (
-                  <div className="flex justify-end gap-1" onClick={stopRowClick}>
+                  <div className="flex justify-end gap-1 max-xl:col-start-4 max-xl:row-start-1" onClick={stopRowClick}>
                     <Button
                       variant="ghost"
                       size="icon-sm"

@@ -66,7 +66,7 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   const drawerTransition = isOpen ? "none" : "transform 300ms ease-in-out";
 
   return (
-    <div className={cn("flex min-h-screen bg-background text-foreground", sectionThemeClassName)}>
+    <div className={cn("flex min-h-dvh bg-background text-foreground", sectionThemeClassName)}>
       <Sidebar />
       <div className="flex flex-1 flex-col md:ml-45 min-w-0">
         <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b bg-card/95 px-4 backdrop-blur md:hidden">
@@ -81,10 +81,10 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
         ref={portalRef}
         style={{ transform: drawerTransform, transition: drawerTransition }}
         className={cn(
-          "fixed inset-x-0 bottom-0 h-[90vh] overflow-hidden rounded-t-2xl bg-background shadow-xl",
+          "fixed inset-x-0 bottom-0 h-[90dvh] overflow-hidden rounded-t-2xl bg-background shadow-xl",
           isOpen ? "z-[60]" : "z-50",
           !isOpen && "pointer-events-none",
-          "md:inset-y-0 md:left-auto md:right-0 md:h-screen md:max-h-none md:rounded-none md:border-l",
+          "md:inset-y-0 md:left-auto md:right-0 md:h-dvh md:max-h-none md:rounded-none md:border-l",
           drawerSize === "wide"
             ? "md:z-[60] md:w-[min(1040px,calc(100vw-11.25rem))] xl:w-[min(1120px,calc(100vw-11.25rem))] min-[1920px]:w-[calc(100vw-13.25rem)]"
             : isOpen ? "md:z-[60] md:w-[min(640px,76vw)] xl:w-[40%]" : "md:z-auto md:w-0 md:border-l-0",

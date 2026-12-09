@@ -207,8 +207,7 @@ function mapSheetRowToWorshipRow(values: string[]): SheetWorshipRow | null {
   };
 }
 
-async function readValues(range: string): Promise<string[][]> {
-  const sheetId = getGoogleSheetId();
+async function readValues(range: string, sheetId = getGoogleSheetId()): Promise<string[][]> {
   const accessToken = await getGoogleAccessToken();
 
   const response = await fetchWithTimeout(
@@ -223,6 +222,14 @@ async function readValues(range: string): Promise<string[][]> {
   }
 
   return (data.values ?? []) as string[][];
+}
+
+/**
+ * Reads a range from a spreadsheet other than the DB one, with the same service
+ * account. The account only needs view access for this.
+ */
+export async function readSpreadsheetValues(spreadsheetId: string, range: string): Promise<string[][]> {
+  return readValues(range, spreadsheetId);
 }
 
 export async function readWorshipDataByDate(isoDate: string, sheetName = 'DB'): Promise<SheetWorshipRow | null> {

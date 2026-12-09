@@ -519,13 +519,13 @@ export function ArrangementEditor({
           className={cn(
             "min-h-full",
             hasDrawerPreview &&
-              "md:grid md:grid-cols-[minmax(320px,0.9fr)_minmax(360px,1fr)] md:gap-8",
+              "xl:grid xl:grid-cols-[minmax(320px,0.9fr)_minmax(360px,1fr)] xl:gap-8",
           )}
         >
           <div
             className={cn(
               "min-w-0 space-y-8",
-              hasDrawerPreview && "md:col-start-2 md:row-start-1",
+              hasDrawerPreview && "xl:col-start-2 xl:row-start-1",
             )}
           >
             <div className="space-y-4">
@@ -649,7 +649,7 @@ export function ArrangementEditor({
               className={cn(
                 "min-w-0 border-t pt-8",
                 hasDrawerPreview &&
-                  "md:sticky md:top-0 md:col-start-1 md:row-start-1 md:max-h-[calc(100vh-10rem)] md:overflow-y-auto md:border-t-0 md:pt-0",
+                  "xl:sticky xl:top-0 xl:col-start-1 xl:row-start-1 xl:max-h-[calc(100dvh-10rem)] xl:overflow-y-auto xl:border-t-0 xl:pt-0",
               )}
             >
               {renderSheetMusicWorkspace()}

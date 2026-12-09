@@ -37,7 +37,7 @@ import {
   previewScripturePptx,
 } from "@/lib/actions/worship-pptx-export"
 import { DEFAULT_SCRIPTURE_VERSE_TEXT_FORMAT } from "@/lib/scripture/pagination"
-import { buildPptxSongData } from "@/lib/utils/pptx-helpers"
+import { buildPptxSongData, countPptxSongSlides } from "@/lib/utils/pptx-helpers"
 import {
   buildInitialPptxTextDrafts,
   buildPptxTextChangeSummary,
@@ -778,6 +778,7 @@ export function WorshipPptxExportButton({
 
               <div className="flex flex-col gap-1.5">
                 <p className="text-sm font-medium">찬양 목록</p>
+                <p className="text-xs text-muted-foreground">제목 제외, 곡 끝 빈 장 포함</p>
                 <div className="space-y-1">
                   {songData.map((song) => (
                     <div key={song.section_name} className="flex justify-between gap-3 text-sm">
@@ -786,7 +787,7 @@ export function WorshipPptxExportButton({
                         {song.title}
                       </span>
                       <span className="tabular-nums text-xs text-muted-foreground">
-                        ~{song.section_order.filter((section) => section.trim().toLowerCase() !== "intro").length}슬라이드
+                        {countPptxSongSlides(song)}슬라이드
                       </span>
                     </div>
                   ))}
