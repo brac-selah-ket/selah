@@ -654,7 +654,7 @@ export function WorshipPptxExportButton({
                     <div className="max-h-[min(42vh,28rem)] space-y-2 overflow-y-auto p-3">
                       {currentScripturePreview.pages.map((page, index) => (
                         <div key={`${page.verse_start}-${page.verse_end}-${index}`} className="rounded-md border bg-background p-3">
-                          <p className="mb-2 text-xs font-medium text-muted-foreground">{page.title}</p>
+                          <p className="mb-2 text-xs font-medium text-muted-foreground">{page.reference}</p>
                           <p className="whitespace-pre-wrap break-words text-sm leading-6">{page.text}</p>
                         </div>
                       ))}

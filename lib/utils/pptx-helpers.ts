@@ -84,6 +84,7 @@ export function buildPptxScriptureData(
     reference,
     pages: pages.map((page) => ({
       title: page.title,
+      reference: page.reference,
       text: page.text,
       verse_start: page.verseStart,
       verse_end: page.verseEnd,

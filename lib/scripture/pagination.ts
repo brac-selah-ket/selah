@@ -6,6 +6,13 @@ const MAX_SCRIPTURE_VERSES = 80;
 
 interface ScripturePaginationOptions {
   verseTextFormat?: string;
+  /** 이 절들이 속한 본문(쉼표로 나눈 조각)의 reference. 없으면 절 전체 범위로 대신한다. */
+  reference?: string;
+}
+
+export interface ScripturePassage {
+  reference: string;
+  verses: ScriptureVerse[];
 }
 
 function verseNumberLabel(block: ScriptureVerse): string {
@@ -51,19 +58,21 @@ function formatVerseText(block: ScriptureVerse, format: string): string {
 }
 
 export function paginateScripturePassages(
-  passages: ScriptureVerse[][],
+  passages: ScripturePassage[],
   versesPerSlide = 2,
   options: ScripturePaginationOptions = {},
 ): ScriptureSlidePage[] {
   const coveredVerseCount = passages.reduce(
-    (sum, verses) => sum + verses.reduce((passageSum, block) => passageSum + blockWeight(block), 0),
+    (sum, { verses }) => sum + verses.reduce((passageSum, block) => passageSum + blockWeight(block), 0),
     0,
   );
   if (coveredVerseCount > MAX_SCRIPTURE_VERSES) {
     throw new Error(`말씀 본문은 최대 ${MAX_SCRIPTURE_VERSES}절까지만 내보낼 수 있습니다.`);
   }
 
-  return passages.flatMap((verses) => paginateScriptureVerses(verses, versesPerSlide, options));
+  return passages.flatMap(({ reference, verses }) =>
+    paginateScriptureVerses(verses, versesPerSlide, { ...options, reference }),
+  );
 }
 
 export function paginateScriptureVerses(
@@ -103,11 +112,18 @@ export function paginateScriptureVerses(
   }
   if (chunk.length > 0) chunks.push(chunk);
 
+  const passageReference =
+    options.reference ??
+    (chunks.length > 0
+      ? pageTitle(chunks[0][0], chunks[chunks.length - 1][chunks[chunks.length - 1].length - 1])
+      : '');
+
   return chunks.map((currentChunk) => {
     const start = currentChunk[0];
     const end = currentChunk[currentChunk.length - 1];
     return {
       title: pageTitle(start, end),
+      reference: passageReference,
       text: currentChunk.map((block) => formatVerseText(block, verseTextFormat)).join('\n'),
       verseStart: startPointLabel(start),
       verseEnd: endPointLabel(end),

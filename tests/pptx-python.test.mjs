@@ -468,3 +468,115 @@ test('first song section missing from the template still fails', () => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Section '찬양 9' not found in template/);
 });
+
+const scriptureDeckScript = `
+import io
+import json
+import os
+import sys
+import importlib.util
+from pathlib import Path
+from pptx import Presentation
+from pptx.util import Emu
+from lxml import etree
+
+spec = importlib.util.spec_from_file_location("pptx_api", Path(os.environ.get("PPTX_MODULE", "api/pptx.py")))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+prs = Presentation()
+blank = prs.slide_layouts[6]
+ext_lst = etree.SubElement(prs._element, module._pn("extLst"))
+ext = etree.SubElement(ext_lst, module._pn("ext"), uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}")
+section_lst = etree.SubElement(ext, module._p14n("sectionLst"))
+section = etree.SubElement(section_lst, module._p14n("section"), name="봉독 말씀", id="{scripture}")
+sld_id_lst = etree.SubElement(section, module._p14n("sldIdLst"))
+
+def add_slide(shapes):
+    slide = prs.slides.add_slide(blank)
+    for left, top, width, height, text in shapes:
+        slide.shapes.add_textbox(Emu(left), Emu(top), Emu(width), Emu(height)).text = text
+    etree.SubElement(sld_id_lst, module._p14n("sldId"), id=str(slide.slide_id))
+
+add_slide([(0, 0, 2000000, 1000000, "template cover")])
+add_slide([(0, 0, 2000000, 500000, "template page title"), (0, 1000000, 8000000, 4000000, "template body")])
+
+scripture = json.loads(sys.argv[1])
+slide_id_map = module.get_slide_id_map(prs)
+section_info = module.parse_sections(prs)[0]
+module.process_scripture_section(prs, scripture, section_info, slide_id_map)
+
+output = io.BytesIO()
+prs.save(output)
+output.seek(0)
+saved = Presentation(output)
+by_id = {slide.slide_id: slide for slide in saved.slides}
+
+def describe(slide):
+    shapes = sorted(
+        (shape for shape in slide.shapes if shape.has_text_frame),
+        key=lambda shape: int(shape.width or 0) * int(shape.height or 0),
+    )
+    notes = slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else None
+    return {"texts": [shape.text_frame.text for shape in shapes], "notes": notes}
+
+result_section = module.parse_sections(saved)[0]
+print(json.dumps([describe(by_id[sid]) for sid in result_section["slide_ids"]], ensure_ascii=False))
+`;
+
+function runScriptureDeck(scripture) {
+  const result = spawnSync(pythonExecutable, ['-c', scriptureDeckScript, JSON.stringify(scripture)], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    env: process.env,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout.trim());
+}
+
+// [제목칸, 본문칸] 순서로 읽는다(작은 상자가 먼저).
+const slideTitles = (slides) => slides.slice(1).map((slide) => slide.texts[0]);
+
+test('scripture slide titles use the reference of the passage each slide belongs to', () => {
+  const slides = runScriptureDeck({
+    section_name: '봉독 말씀',
+    reference: '막 8:14~16, 고전 5:6~7',
+    pages: [
+      { title: '막 8:14-15', reference: '막 8:14~16', text: 'a', verse_start: '8:14', verse_end: '8:15' },
+      { title: '막 8:16', reference: '막 8:14~16', text: 'b', verse_start: '8:16', verse_end: '8:16' },
+      { title: '고전 5:6-7', reference: '고전 5:6~7', text: 'c', verse_start: '5:6', verse_end: '5:7' },
+    ],
+  });
+
+  // 한 본문이 여러 장으로 나뉘면 같은 제목, 본문이 다르면 각자의 제목
+  assert.deepEqual(slideTitles(slides), ['막 8:14~16', '막 8:14~16', '고전 5:6~7']);
+  assert.deepEqual(slides.slice(1).map((slide) => slide.texts[1]), ['a', 'b', 'c']);
+  // 노트는 슬라이드에 들어간 절 범위 그대로
+  assert.deepEqual(slides.slice(1).map((slide) => slide.notes), ['막 8:14-15', '막 8:16', '고전 5:6-7']);
+  // 섹션 표지는 입력 전체 reference
+  assert.equal(slides[0].texts[0], '막 8:14~16, 고전 5:6~7');
+});
+
+test('single-passage scripture slides all show the full reference as before', () => {
+  const slides = runScriptureDeck({
+    section_name: '봉독 말씀',
+    reference: '요 3:16~19',
+    pages: [
+      { title: '요 3:16-17', reference: '요 3:16~19', text: 'a', verse_start: '3:16', verse_end: '3:17' },
+      { title: '요 3:18-19', reference: '요 3:16~19', text: 'b', verse_start: '3:18', verse_end: '3:19' },
+    ],
+  });
+
+  assert.deepEqual(slideTitles(slides), ['요 3:16~19', '요 3:16~19']);
+  assert.equal(slides[0].texts[0], '요 3:16~19');
+});
+
+test('scripture pages without a page reference fall back to the payload reference', () => {
+  const slides = runScriptureDeck({
+    section_name: '봉독 말씀',
+    reference: '요 3:16~19',
+    pages: [{ title: '요 3:16-17', text: 'a', verse_start: '3:16', verse_end: '3:17' }],
+  });
+
+  assert.deepEqual(slideTitles(slides), ['요 3:16~19']);
+});
