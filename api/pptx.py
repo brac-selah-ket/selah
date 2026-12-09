@@ -943,6 +943,8 @@ def process_scripture_section(prs, scripture, section, slide_id_map):
     generated_slide_ids = []
     last_slide_id = body_base_slide_id
     pages = scripture.get('pages', [])
+    # page.reference는 그 슬라이드가 속한 본문(쉼표로 나눈 조각)의 reference다.
+    # 없는 페이로드는 입력 전체 reference로 대신한다.
     scripture_page_title = normalize_reference_text(scripture.get('reference', ''))
 
     for page_idx, page in enumerate(pages, 1):
@@ -957,7 +959,9 @@ def process_scripture_section(prs, scripture, section, slide_id_map):
             if page_title_shape:
                 inject_text_into_shape(
                     page_title_shape,
-                    scripture_page_title or page.get('title', '')
+                    normalize_reference_text(page.get('reference', ''))
+                    or scripture_page_title
+                    or page.get('title', '')
                 )
             inject_text_into_shape(textbox, page.get('text', ''))
             strip_textbox_numbering(textbox)

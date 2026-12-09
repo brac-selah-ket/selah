@@ -348,6 +348,7 @@ export interface PptxExportSongData {
 
 export interface PptxExportScripturePageData {
   title: string;
+  reference: string;
   text: string;
   verse_start: string;
   verse_end: string;

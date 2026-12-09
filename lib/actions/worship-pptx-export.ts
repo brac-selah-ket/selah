@@ -2,10 +2,13 @@
 
 import { ensurePptxFileAllowed, sendPptxExportRequest, sendPptxTextInspectRequest } from '@/lib/pptx/export-service';
 import { getConti } from '@/lib/queries/contis';
-import { paginateScripturePassages } from '@/lib/scripture/pagination';
+import { paginateScripturePassages, type ScripturePassage } from '@/lib/scripture/pagination';
 import { fetchScriptureVerses } from '@/lib/scripture/provider';
-import { formatScriptureReferences, parseScriptureReferences } from '@/lib/scripture/reference';
-import type { ScriptureVerse } from '@/lib/scripture/types';
+import {
+  formatScriptureReference,
+  formatScriptureReferences,
+  parseScriptureReferences,
+} from '@/lib/scripture/reference';
 import type {
   ActionResult,
   ContiWithSongs,
@@ -42,9 +45,12 @@ async function buildScripturePayload(
 ): Promise<PptxExportScriptureData> {
   const parsedReferences = parseScriptureReferences(scriptureReference);
   const reference = formatScriptureReferences(parsedReferences);
-  const passages: ScriptureVerse[][] = [];
+  const passages: ScripturePassage[] = [];
   for (const parsedReference of parsedReferences) {
-    passages.push(await fetchScriptureVerses(parsedReference));
+    passages.push({
+      reference: formatScriptureReference(parsedReference),
+      verses: await fetchScriptureVerses(parsedReference),
+    });
   }
   const pages = paginateScripturePassages(passages, versesPerSlide, { verseTextFormat });
 
