@@ -91,8 +91,25 @@ export function parseScriptureReference(input: string): ScriptureReference {
 
 const PASSAGE_SEPARATOR = /[,，]/;
 
+// 쉼표로 이어 붙인 본문 수만큼 기존 상한(본문 하나 최대 5장)이 늘어나지 않도록,
+// 모든 본문이 조회하는 장 수의 합계를 기존 상한과 같게 제한한다.
+export const MAX_SCRIPTURE_REFERENCES = 5;
+export const MAX_TOTAL_REFERENCE_CHAPTERS = 5;
+
 export function parseScriptureReferences(input: string): ScriptureReference[] {
-  return input.split(PASSAGE_SEPARATOR).map((segment) => parseScriptureReference(segment));
+  const segments = input.split(PASSAGE_SEPARATOR);
+  if (segments.length > MAX_SCRIPTURE_REFERENCES) {
+    throw new Error(`쉼표로 구분한 말씀 본문은 최대 ${MAX_SCRIPTURE_REFERENCES}개까지만 입력할 수 있습니다.`);
+  }
+  const references = segments.map((segment) => parseScriptureReference(segment));
+  const totalChapters = references.reduce(
+    (sum, reference) => sum + (reference.end.chapter - reference.start.chapter + 1),
+    0,
+  );
+  if (references.length > 1 && totalChapters > MAX_TOTAL_REFERENCE_CHAPTERS) {
+    throw new Error(`쉼표로 구분한 말씀 본문은 합쳐서 최대 ${MAX_TOTAL_REFERENCE_CHAPTERS}장까지만 조회할 수 있습니다.`);
+  }
+  return references;
 }
 
 function formatPoint(point: ScripturePoint): string {
