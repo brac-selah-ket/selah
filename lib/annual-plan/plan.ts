@@ -263,6 +263,17 @@ function oneLine(value: string): string {
   return value.replace(/\s*\n\s*/g, ' / ').trim();
 }
 
+// A sheet bullet (`* `, `• `, `· `, `- `) at the start of a line. It needs a space
+// after it, so `*중요*` or `-5도` is left alone, and only the leading marker goes.
+const LEADING_BULLET = /^[ \t]*[*•·-][ \t]+/;
+
+function stripBullets(value: string): string {
+  return value
+    .split('\n')
+    .map((line) => line.replace(LEADING_BULLET, ''))
+    .join('\n');
+}
+
 /** Never echoes anything that looks like a roster or a phone number, even if someone pastes one into the plan. */
 export function safeText(value: string): string {
   return PRIVATE_INFO.test(value) ? '(개인정보로 보이는 내용이라 생략)' : oneLine(value);
@@ -405,7 +416,7 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
     planHasSermon = Boolean(sermon.scripture || sermon.title);
     template = buildPlanTemplate(sermon, thread.human);
     if (!sermon.scripture && !sermon.title) {
-      checks.push(`말씀/제목을 뽑지 못했어요 (원문: ${oneLine(worship.title)})`);
+      checks.push(`말씀·제목을 뽑지 못했어요 (원문: ${oneLine(worship.title)}). 스레드에 「말씀: …」「제목: …」으로 적어 주세요`);
     } else if (!sermon.scripture) {
       checks.push(`말씀 구절을 알아보지 못했어요 (원문: ${oneLine(worship.title)})`);
     } else if (!sermon.title) {
@@ -424,7 +435,9 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
   const activitiesIn = (week: PlanWeek) =>
     plan.rows.filter((row) => row.category === '활동' && rowFallsInWeek(row, week));
   const thisActivities = activitiesIn(thisWeek);
-  const nextActivities = activitiesIn(nextWeek);
+  // A row spanning both weeks (1/31~2/5) is already listed under 이번 주.
+  const thisActivityIds = new Set(thisActivities.map((row) => row.id));
+  const nextActivities = activitiesIn(nextWeek).filter((row) => !thisActivityIds.has(row.id));
 
   const specials = new Set<string>();
   for (const row of [...worshipRows, ...thisActivities]) {
@@ -444,7 +457,8 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
   for (const row of weekRows) {
     const memo = row.category === '메모' ? [row.title, row.memo].filter(Boolean).join(' / ') : row.memo;
     const unresolved = row.note.includes('확인 필요');
-    if (memo) memos.add(safeText(memo).trim());
+    const memoText = memo ? safeText(stripBullets(memo)).trim() : '';
+    if (memoText) memos.add(memoText);
     if (unresolved) checks.push(`${safeText(row.title || row.category)}: ${safeText(row.note)}`);
     if (memo || unresolved) matched.add(row.id);
   }
@@ -455,7 +469,6 @@ export function renderPlanPrefill(sundayIso: string, plan: PlanLoad, thread: Thr
   };
 
   const lines = [`${checks.length > 0 ? '❓' : '✅'} 연간계획 ${weekLabel(sundayIso)}`];
-  if (worship) lines.push(`예배 원문: ${safeText(worship.title)}`);
   if (specials.size > 0) lines.push('특이사항:', ...[...specials].map((item) => `- ${item}`));
   if (thisActivities.length > 0) lines.push('이번 주 활동:', ...thisActivities.map(activityLine));
   if (nextActivities.length > 0) lines.push('다음 주 활동(광고 후보):', ...nextActivities.map(activityLine));

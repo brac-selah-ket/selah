@@ -61,6 +61,8 @@ test('send, then skip, then replace: the thread never collects duplicate bot mes
   const titleColumn = changed[0].indexOf('제목');
   const worshipRow = changed.findIndex((row) => row.includes('w-0103'));
   changed[worshipRow][titleColumn] = '마 16:13-20\n“예수는 그리스도”';
+  // The comment no longer carries the sermon text, so change a memo to give it something to edit.
+  changed[changed.findIndex((row) => row.includes('m-0103'))][changed[0].indexOf('메모')] = '찬양팀 일정 확정';
   readSpreadsheetValues.mockResolvedValue(changed);
 
   const third = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
@@ -78,9 +80,11 @@ test('a template whose values change is replaced by a fresh message, so the old 
   const result = await prefillAnnualPlan(THREAD, SUNDAY, await loadAnnualPlan(ENV));
   assert.equal(result.template.result, 'replaced');
   assert.equal(result.sheetPending, true);
-  // Delete first, then send: never an old template without its ✅.
-  assert.deepEqual(fake.calls.slice(-3).map((call) => call.op), ['delete', 'send', 'edit']);
-  assert.equal(fake.calls.at(-3)?.messageId, first.template.messageId);
+  // Delete first, then send: never an old template without its ✅. The comment does not
+  // show the sermon text, so it has nothing to edit.
+  assert.equal(result.comment.result, 'skipped');
+  assert.deepEqual(fake.calls.slice(-2).map((call) => call.op), ['delete', 'send']);
+  assert.equal(fake.calls.at(-2)?.messageId, first.template.messageId);
   const fresh = fake.botMessages(THREAD).find((message) => message.id === result.template.messageId)!;
   assert.equal(fresh.content, '말씀: 마 16:13-20\n제목: 예수는 그리스도');
   assert.equal(fresh.reactions, undefined);
