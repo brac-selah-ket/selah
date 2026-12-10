@@ -86,7 +86,7 @@ test('a normal week gets a template and a ✅ comment with specials and activiti
   assert.match(preview.comment, /이번 주 활동:\n- 성찬예배 \(1\/3\)\n- 송구영신 특별새벽기도 \(12\/28~12\/31\)/);
   assert.match(preview.comment, /다음 주 활동\(광고 후보\):\n- 1-2부 전체기도회 \(1\/8\)\n- 신년 광고 촬영/);
   assert.match(preview.comment, /\n메모:\n- 찬양팀 일정 다시 확인$/);
-  assert.doesNotMatch(preview.comment, /확인 필요:/);
+  assert.doesNotMatch(preview.comment, /확인 필요:|예배 원문/);
   assert.deepEqual(preview.matchedRowIds.sort(), ['a-0103', 'a-dawn', 'a-nodate', 'a-prayer', 'm-0103', 'w-0103'].sort());
   assertParserIgnores(preview.comment);
 });
@@ -103,7 +103,13 @@ test('a title it cannot split goes to ❓ instead of a template', () => {
   const preview = rendered('2027-01-31', plan, noHuman);
   assert.equal(preview.template, null);
   assert.match(preview.comment, /^❓ 연간계획/);
-  assert.match(preview.comment, /말씀\/제목을 뽑지 못했어요 \(원문: 담임목사님 설교\)/);
+  assert.ok(
+    preview.comment.includes(
+      '- 말씀·제목을 뽑지 못했어요 (원문: 담임목사님 설교). 스레드에 「말씀: …」「제목: …」으로 적어 주세요',
+    ),
+    preview.comment,
+  );
+  assert.doesNotMatch(preview.comment, /말씀\/제목을 뽑지 못했어요/);
   assertParserIgnores(preview.comment);
 });
 
@@ -116,6 +122,8 @@ test('joint services and no-service weeks are noted, not asked about', () => {
   const none = rendered('2027-04-04', plan, noHuman);
   assert.equal(none.template, null);
   assert.match(none.comment, /특이사항:\n- 청년예배 없음\n/);
+  // The service row's own text is no longer echoed; the special line is all that is left.
+  assert.doesNotMatch(none.comment, /예배 원문/);
   // The roster-looking row is never echoed.
   assert.doesNotMatch(none.comment, /010-1234-5678|명단/);
   assert.match(none.comment, /개인정보로 보이는 내용이라 생략/);
@@ -135,7 +143,7 @@ test('special services and month-long activities show in their start week only',
   // A special service written on the worship row is not mistaken for a sermon title.
   assert.equal(march2.template, null);
   assert.match(march2.comment, /- 특별예배: 특별예배 2 \/ \(선교헌신예배\)/);
-  assert.match(march2.comment, /말씀\/제목을 뽑지 못했어요/);
+  assert.match(march2.comment, /말씀·제목을 뽑지 못했어요 \(원문: 특별예배 2 \/ \(선교헌신예배\)\)\. 스레드에 「말씀: …」「제목: …」으로 적어 주세요/);
 });
 
 test('keys a person already typed are left out of the template', () => {
@@ -262,6 +270,7 @@ function weekPlan(...extra: Record<string, string>[]): PlanLoad {
 
 test('one memo pasted onto several rows shows once, in its own 메모 section', () => {
   const memo = '* 28년도 해외선교 일정 : 1월 중';
+  const shown = '28년도 해외선교 일정 : 1월 중';
   const plan2 = weekPlan(
     { id: 'a1', 구분: '활동', 제목: '신년 기도회', 메모: memo },
     { id: 'a2', 구분: '활동', 제목: '신년 교제', 메모: `  ${memo}  ` },
@@ -271,8 +280,9 @@ test('one memo pasted onto several rows shows once, in its own 메모 section', 
   const preview = rendered('2027-01-03', { ok: true, rows }, noHuman);
 
   assert.ok(preview.comment.startsWith('✅ 연간계획 2027년 1월 1주 (1/3 주일)'), preview.comment);
-  assert.equal(preview.comment.split(memo).length - 1, 1, preview.comment);
-  assert.match(preview.comment, /이번 주 활동:\n- 신년 기도회 \(1\/3\)\n- 신년 교제 \(1\/3\)\n메모:\n- \* 28년도 해외선교 일정 : 1월 중$/);
+  assert.equal(preview.comment.split(shown).length - 1, 1, preview.comment);
+  assert.doesNotMatch(preview.comment, /\* 28년도/);
+  assert.match(preview.comment, /이번 주 활동:\n- 신년 기도회 \(1\/3\)\n- 신년 교제 \(1\/3\)\n메모:\n- 28년도 해외선교 일정 : 1월 중$/);
   assert.doesNotMatch(preview.comment, /확인 필요/);
   assert.deepEqual(preview.matchedRowIds.sort(), ['a1', 'a2', 'w']);
   assertParserIgnores(preview.comment);
@@ -310,4 +320,105 @@ test('a plain 비고 without 확인 필요 is not shown, and no memo means no �
   assert.ok(preview.comment.startsWith('✅ 연간계획'), preview.comment);
   assert.doesNotMatch(preview.comment, /메모:|확인 필요|신청자/);
   assertParserIgnores(preview.comment);
+});
+
+// ---------------------------------------------------------------- approved wording
+
+test('the approved ordinary week reads exactly as agreed', () => {
+  const approved = weekPlan(
+    { id: 'a1', 구분: '활동', 제목: '신입생환영회' },
+    { id: 'a2', 구분: '활동', 제목: '상반기 전화심방 시작', 시작일: '2027-01-01', 종료일: '2027-02-28', 날짜정밀도: 'month' },
+    { id: 'a3', 구분: '활동', 제목: '셀 모임 시작', 시작일: '2027-01-10' },
+    { id: 'm1', 구분: '메모', 메모: '* 28년도 해외선교 일정 : 1월 중' },
+  );
+  const preview = rendered('2027-01-03', approved, noHuman);
+
+  assert.equal(
+    preview.comment,
+    [
+      '✅ 연간계획 2027년 1월 1주 (1/3 주일)',
+      '이번 주 활동:',
+      '- 신입생환영회 (1/3)',
+      '- 상반기 전화심방 시작 (1월~2월)',
+      '다음 주 활동(광고 후보):',
+      '- 셀 모임 시작 (1/10)',
+      '메모:',
+      '- 28년도 해외선교 일정 : 1월 중',
+    ].join('\n'),
+  );
+  assertParserIgnores(preview.comment);
+});
+
+test('a no-youth-service week keeps only the 특이사항 line, without the service text', () => {
+  const preview = rendered('2027-04-04', plan, noHuman);
+  assert.ok(preview.comment.startsWith('✅ 연간계획 2027년 4월 1주 (4/4 주일)\n특이사항:\n- 청년예배 없음'), preview.comment);
+  assert.doesNotMatch(preview.comment, /예배 원문/);
+  assert.equal(preview.comment.split('청년예배 없음').length - 1, 1, preview.comment);
+});
+
+test('an activity spanning this week and next shows under 이번 주 only', () => {
+  const spanning = weekPlan(
+    { id: 'mission', 구분: '활동', 제목: '캄보디아 선교', 시작일: '2027-01-01', 종료일: '2027-01-08', 날짜정밀도: 'range' },
+    { id: 'next', 구분: '활동', 제목: '신년 교제', 시작일: '2027-01-10' },
+  );
+  const preview = rendered('2027-01-03', spanning, noHuman);
+  assert.equal(preview.comment.split('캄보디아 선교').length - 1, 1, preview.comment);
+  assert.match(preview.comment, /이번 주 활동:\n- 캄보디아 선교 \(1\/1~1\/8\)\n다음 주 활동\(광고 후보\):\n- 신년 교제 \(1\/10\)$/);
+  assert.deepEqual(preview.matchedRowIds.sort(), ['mission', 'next', 'w']);
+
+  // Nothing left for next week once the spanning row is taken out: no empty header.
+  const only = rendered(
+    '2027-01-03',
+    weekPlan({ id: 'mission', 구분: '활동', 제목: '캄보디아 선교', 시작일: '2027-01-01', 종료일: '2027-01-08', 날짜정밀도: 'range' }),
+    noHuman,
+  );
+  assert.match(only.comment, /이번 주 활동:\n- 캄보디아 선교 \(1\/1~1\/8\)$/);
+  assert.doesNotMatch(only.comment, /다음 주 활동/);
+});
+
+test('the 1/31 mission trip that runs into the next week is listed once', () => {
+  const values = [
+    ...PLAN_VALUES,
+    sheetRow({ id: 'trip', 월: '1월', 주차: '5주', 구분: '활동', 제목: '캄보디아 선교', 시작일: '2027-01-31', 종료일: '2027-02-05', 날짜정밀도: 'range' }),
+  ];
+  const preview = rendered('2027-01-31', { ok: true, rows: parsePlanSheet(values) }, noHuman);
+  assert.match(preview.comment, /이번 주 활동:\n- 캄보디아 선교 \(1\/31~2\/5\)/);
+  assert.equal(preview.comment.split('캄보디아 선교').length - 1, 1, preview.comment);
+  assert.doesNotMatch(preview.comment, /다음 주 활동/);
+});
+
+test('memo bullets are stripped at the start only, and plain memos are left alone', () => {
+  const memoOf = (memo: string) => {
+    const preview = rendered('2027-01-03', weekPlan({ id: 'm', 구분: '메모', 메모: memo }), noHuman);
+    return preview.comment.split('\n메모:\n')[1];
+  };
+
+  assert.equal(memoOf('* 28년도 일정'), '- 28년도 일정');
+  assert.equal(memoOf('• 28년도 일정'), '- 28년도 일정');
+  assert.equal(memoOf('· 28년도 일정'), '- 28년도 일정');
+  assert.equal(memoOf('- 28년도 일정'), '- 28년도 일정');
+  // No bullet: unchanged, including characters in the middle and markers with no space after them.
+  assert.equal(memoOf('28년도 일정 * 확정 - 1월'), '- 28년도 일정 * 확정 - 1월');
+  assert.equal(memoOf('*중요* 일정'), '- *중요* 일정');
+  assert.equal(memoOf('-5도 추위'), '- -5도 추위');
+  assert.equal(memoOf('1월 일정'), '- 1월 일정');
+});
+
+test('memos that differ only by a sheet bullet show once', () => {
+  const preview = rendered(
+    '2027-01-03',
+    weekPlan(
+      { id: 'a1', 구분: '활동', 제목: '신년 기도회', 메모: '* 28년도 일정' },
+      { id: 'a2', 구분: '활동', 제목: '신년 교제', 메모: '28년도 일정' },
+      { id: 'a3', 구분: '활동', 제목: '신년 예배', 메모: '- 28년도 일정' },
+    ),
+    noHuman,
+  );
+  assert.match(preview.comment, /\n메모:\n- 28년도 일정$/);
+});
+
+test('a memo that looks like private info is still masked after the bullet is stripped', () => {
+  const preview = rendered('2027-01-03', weekPlan({ id: 'm', 구분: '메모', 메모: '* 새가족 명단 확인' }), noHuman);
+  assert.match(preview.comment, /\n메모:\n- \(개인정보로 보이는 내용이라 생략\)$/);
+  assert.doesNotMatch(preview.comment, /새가족/);
 });
