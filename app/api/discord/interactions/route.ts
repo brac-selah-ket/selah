@@ -9,7 +9,7 @@ import { handleMeetingCommand } from '@/lib/meetings/commands';
 import { handleAnnualPlanCommand } from '@/lib/annual-plan/command';
 
 // /회의요약 keeps working in after() until the summary is posted.
-export const maxDuration = 800;
+export const maxDuration = 300; // Hobby 최대 300초
 
 const DISCORD_PING = 1;
 const APPLICATION_COMMAND = 2;
