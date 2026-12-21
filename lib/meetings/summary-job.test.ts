@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const craig = vi.hoisted(() => ({
@@ -24,7 +25,8 @@ vi.mock('@/lib/discord-sync/discord-client', async (importOriginal) => ({
 }));
 vi.mock('node:fs/promises', () => fs);
 
-const { runMeetingSummaryJob, MAX_RECORDING_SECONDS } = await import('./summary-job');
+const { runMeetingSummaryJob, MAX_RECORDING_SECONDS, WORK_DEADLINE_MS, CLEANUP_BUDGET_MS, CRAIG_JOB_TIMEOUT_MS } =
+  await import('./summary-job');
 
 const RAW_TRANSCRIPT = '원문 받아쓰기 문장';
 const WORK_DIR = '/tmp/meeting-test';
@@ -296,4 +298,16 @@ test('a second meeting on the same instance waits its turn instead of sharing /t
 
   expect(secondNotify).toHaveBeenCalledWith('다른 회의 요약을 처리하는 중이에요. 몇 분 뒤 다시 해 주세요.');
   expect(lastMessage()).toContain('요약을 <#meeting-channel>에 올렸어요.');
+});
+
+test('work and cleanup budgets fit the interactions route maxDuration', () => {
+  const route = readFileSync(new URL('../../app/api/discord/interactions/route.ts', import.meta.url), 'utf8');
+  const maxDuration = Number(/export const maxDuration = (\d+)/.exec(route)?.[1]);
+
+  expect(maxDuration).toBe(300);
+  expect(WORK_DEADLINE_MS + CLEANUP_BUDGET_MS).toBeLessThanOrEqual(maxDuration * 1000);
+});
+
+test('the Craig job timeout is shorter than the work deadline', () => {
+  expect(CRAIG_JOB_TIMEOUT_MS).toBeLessThan(WORK_DEADLINE_MS);
 });

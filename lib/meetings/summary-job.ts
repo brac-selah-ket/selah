@@ -16,12 +16,14 @@ import { writeTracks } from './zip-tracks';
 const MiB = 1024 * 1024;
 export const MAX_RECORDING_SECONDS = 2 * 60 * 60;
 export const MAX_DOWNLOAD_BYTES = 300 * MiB;
-// The interactions route allows 800 seconds: work, then at most CLEANUP_BUDGET_MS of
-// deletes, then one Discord edit with its own 10 second timeout.
-const WORK_DEADLINE_MS = 750_000;
-const CLEANUP_BUDGET_MS = 20_000;
+// The interactions route allows 300 seconds (Vercel Hobby): 260 seconds of work, then at most
+// CLEANUP_BUDGET_MS of deletes (280 total), leaving 20 seconds for the final Discord edit with
+// its own 10 second timeout.
+export const WORK_DEADLINE_MS = 260_000;
+export const CLEANUP_BUDGET_MS = 20_000;
 const CRAIG_POLL_INTERVAL_MS = 4_000;
-const CRAIG_JOB_TIMEOUT_MS = 5 * 60_000;
+// Shorter than WORK_DEADLINE_MS so a stuck Craig job fails with its own message, not the deadline's.
+export const CRAIG_JOB_TIMEOUT_MS = 180_000;
 const TRANSCRIBE_CONCURRENCY = 3;
 
 // /tmp is 500 MB per instance and the disk budget above assumes one meeting at a time.

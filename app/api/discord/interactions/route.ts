@@ -8,8 +8,9 @@ import { checkAndSendWorshipPrepReadyNotification } from '@/lib/discord-sync/wor
 import { handleMeetingCommand } from '@/lib/meetings/commands';
 import { handleAnnualPlanCommand } from '@/lib/annual-plan/command';
 
-// /회의요약 keeps working in after() until the summary is posted.
-export const maxDuration = 800;
+// /회의요약 keeps working in after() until the summary is posted. Hobby allows at most 300 seconds;
+// lib/meetings/summary-job.ts splits that into work, cleanup and a final Discord edit.
+export const maxDuration = 300;
 
 const DISCORD_PING = 1;
 const APPLICATION_COMMAND = 2;
