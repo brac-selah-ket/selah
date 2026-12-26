@@ -54,8 +54,36 @@ def verify_auth(request):
     return True
 
 
+def parse_service_account_json(raw):
+    """Parse GOOGLE_SERVICE_ACCOUNT_JSON tolerating raw newlines in strings.
+
+    Env vars often hold the key file with literal line breaks inside
+    ``private_key``; strict JSON rejects those control characters.
+    """
+    if raw is None or not str(raw).strip():
+        raise ValueError('GOOGLE_SERVICE_ACCOUNT_JSON is empty')
+    text = str(raw).lstrip('\ufeff').strip()
+    try:
+        # strict=False allows raw \n / \r\n / tabs inside string values
+        info = json.loads(text, strict=False)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f'GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON: {exc.msg} '
+            f'(line {exc.lineno} column {exc.colno})'
+        ) from None
+    if not isinstance(info, dict):
+        raise ValueError('GOOGLE_SERVICE_ACCOUNT_JSON must be a JSON object')
+    private_key = info.get('private_key')
+    if isinstance(private_key, str):
+        # Normalize CRLF and stray literal "\\n" sequences to real newlines
+        info['private_key'] = (
+            private_key.replace('\r\n', '\n').replace('\\n', '\n')
+        )
+    return info
+
+
 def get_drive_service():
-    creds_json = json.loads(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON'])
+    creds_json = parse_service_account_json(os.environ['GOOGLE_SERVICE_ACCOUNT_JSON'])
     credentials = service_account.Credentials.from_service_account_info(
         creds_json,
         scopes=['https://www.googleapis.com/auth/drive']
@@ -567,6 +595,19 @@ def move_slide_id_after(prs, slide_id_to_move, after_slide_id):
     sld_id_lst.insert(after_index + 1, move_el)
 
 
+_XML_ILLEGAL_CHARS_RE = re.compile(
+    '[\ud800-\udfff\ufffe\uffff]'
+)
+
+
+def strip_xml_illegal_chars(text):
+    """Remove characters XML 1.0 forbids and lxml rejects (lone surrogates,
+    U+FFFE, U+FFFF). C0 controls are left to python-pptx, which escapes them."""
+    if not text:
+        return text
+    return _XML_ILLEGAL_CHARS_RE.sub('', text)
+
+
 def inject_text_into_shape(shape, text):
     """Replace text in a shape while preserving formatting.
 
@@ -575,7 +616,7 @@ def inject_text_into_shape(shape, text):
     instead of splitting into separate jamo in PowerPoint.
     """
     if text:
-        text = unicodedata.normalize('NFC', text)
+        text = unicodedata.normalize('NFC', strip_xml_illegal_chars(text))
 
     tf = shape.text_frame
 
@@ -865,7 +906,7 @@ def strip_textbox_numbering(shape):
 def set_slide_notes(slide, text):
     """Add speaker notes to a slide using python-pptx."""
     notes_slide = slide.notes_slide
-    notes_slide.notes_text_frame.text = text
+    notes_slide.notes_text_frame.text = strip_xml_illegal_chars(text)
 
 
 def clear_slide_transitions(slide):
