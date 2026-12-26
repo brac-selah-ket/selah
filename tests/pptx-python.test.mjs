@@ -580,3 +580,73 @@ test('scripture pages without a page reference fall back to the payload referenc
 
   assert.deepEqual(slideTitles(slides), ['요 3:16~19']);
 });
+
+function runPython(script) {
+  return spawnSync(pythonExecutable, ['-c', `
+import importlib.util
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("pptx_api", Path("api/pptx.py"))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+${script}
+`], { cwd: repoRoot, encoding: 'utf8' });
+}
+
+test('parses service account JSON with raw newlines in private_key', () => {
+  const result = runPython(`
+import json
+key = "-----BEGIN PRIVATE KEY-----\\nABC\\nDEF\\n-----END PRIVATE KEY-----\\n"
+base = {"type": "service_account", "client_email": "a@b.iam", "private_key": key}
+
+# 정상 JSON (이스케이프된 \\\\n)
+assert module.parse_service_account_json(json.dumps(base))["private_key"] == key
+# pretty-printed JSON
+assert module.parse_service_account_json(json.dumps(base, indent=2))["private_key"] == key
+# private_key 안 실제 줄바꿈 (LF)
+raw_lf = json.dumps(base).replace("\\\\n", "\\n")
+assert "\\n" in raw_lf and "\\\\n" not in raw_lf
+assert module.parse_service_account_json(raw_lf)["private_key"] == key
+# private_key 안 실제 줄바꿈 (CRLF)
+raw_crlf = json.dumps(base).replace("\\\\n", "\\r\\n")
+assert module.parse_service_account_json(raw_crlf)["private_key"] == key
+# 이중 이스케이프된 리터럴 \\\\n
+double = json.dumps(base).replace("\\\\n", "\\\\\\\\n")
+assert module.parse_service_account_json(double)["private_key"] == key
+print("ok")
+`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'ok');
+});
+
+test('rejects invalid service account JSON with a clear error', () => {
+  const result = runPython(`
+for bad in ["", "   ", "{not json", "[1, 2]"]:
+    try:
+        module.parse_service_account_json(bad)
+    except ValueError as exc:
+        assert "GOOGLE_SERVICE_ACCOUNT_JSON" in str(exc), str(exc)
+    else:
+        raise AssertionError("expected ValueError for %r" % bad)
+print("ok")
+`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'ok');
+});
+
+test('strips XML-illegal characters before writing slide text and notes', () => {
+  const result = runPython(`
+from pptx import Presentation
+
+prs = Presentation()
+slide = prs.slides.add_slide(prs.slide_layouts[6])
+shape = slide.shapes.add_textbox(0, 0, 100, 100)
+module.inject_text_into_shape(shape, "가\\ufffe나\\uffff다\\ud800라")
+module.set_slide_notes(slide, "메모\\ufffe\\udfff끝")
+assert shape.text_frame.text == "가나다라", repr(shape.text_frame.text)
+assert slide.notes_slide.notes_text_frame.text == "메모끝"
+print("ok")
+`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'ok');
+});
