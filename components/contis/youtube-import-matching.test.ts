@@ -116,18 +116,18 @@ test("matches existing-direction searches regardless of spacing", () => {
 })
 
 test("ignores every kind of whitespace in titles and searches", () => {
-  const songs = [song("grace", "주의　은\t혜")]
+  const songs = [song("grace", "주의\u3000은\t혜")]
 
   for (const search of [
-    "주　의　은　혜",
+    "주\u3000의\u3000은\u3000혜",
     "주의\t은혜",
     "주의\n은혜",
     "주의\r\n은혜",
-    "주의 은혜",
+    "주의\u00A0은혜",
     "주의\u0085은혜",
-    "주의 은혜",
-    "주의​은혜",
-    "﻿주의은혜",
+    "주의\u2003은혜",
+    "주의\u200B은혜",
+    "\uFEFF주의은혜",
   ]) {
     assert.deepEqual(matchIds(songs, search), ["grace"], JSON.stringify(search))
   }
@@ -155,10 +155,10 @@ test("keeps the original order when normalized lengths tie", () => {
 
 test("excludes titles and searches that are empty after normalization", () => {
   assert.deepEqual(
-    matchIds([song("blank", " 　\t\n"), song("named", "abc")], "abc"),
+    matchIds([song("blank", " \u3000\t\n"), song("named", "abc")], "abc"),
     ["named"],
   )
-  assert.deepEqual(matchIds([song("named", "abc")], " 　\t\n"), [])
+  assert.deepEqual(matchIds([song("named", "abc")], " \u3000\t\n"), [])
 })
 
 test("matches regardless of case", () => {
