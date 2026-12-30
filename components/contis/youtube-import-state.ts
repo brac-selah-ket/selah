@@ -6,6 +6,7 @@ import { fetchYouTubePlaylist } from "@/lib/actions/youtube"
 import { getPresetsForSong } from "@/lib/actions/song-presets"
 import type { Song } from "@/lib/types"
 import type { YouTubeImportReviewItem } from "@/components/contis/youtube-import-model"
+import { getMatchingSongsForSearch } from "@/components/contis/youtube-import-matching"
 
 type Step = "url-input" | "review"
 
@@ -316,13 +317,10 @@ export function useYouTubeImportState({
 
   function getMatchingSongs(itemId: string) {
     const item = items.find((entry) => entry.id === itemId)
-    const search = (searchStates[itemId] ?? item?.editedName ?? "").trim().toLowerCase()
-
-    if (!search) {
-      return []
-    }
-
-    return allSongs.filter((song) => song.name.toLowerCase().includes(search))
+    return getMatchingSongsForSearch(
+      allSongs,
+      searchStates[itemId] ?? item?.editedName ?? "",
+    )
   }
 
   return {
