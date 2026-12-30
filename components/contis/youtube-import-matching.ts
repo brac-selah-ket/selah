@@ -1,20 +1,37 @@
 import type { Song } from "@/lib/types"
 
+// \p{White_Space} covers what \s misses (e.g. U+0085) plus U+3000, tabs and
+// newlines. U+200B and U+FEFF are format characters that render as nothing but
+// commonly slip into copied titles.
+const WHITESPACE_PATTERN = /[\p{White_Space}\p{Z}\u200B\uFEFF]+/gu
+
+function normalizeForMatching(value: string) {
+  return value.toLowerCase().replace(WHITESPACE_PATTERN, "")
+}
+
 export function getMatchingSongsForSearch(songs: Song[], rawSearch: string) {
-  const search = rawSearch.trim().toLowerCase()
+  const search = normalizeForMatching(rawSearch)
 
   if (!search) {
     return []
   }
 
-  const reverseMatches: Array<{ song: Song; index: number }> = []
+  const reverseMatches: Array<{
+    song: Song
+    index: number
+    length: number
+  }> = []
   const existingDirectionMatches: Array<{ song: Song; index: number }> = []
 
   songs.forEach((song, index) => {
-    const normalizedName = song.name.toLowerCase()
+    const normalizedName = normalizeForMatching(song.name)
 
-    if (song.name.trim() && search.includes(normalizedName)) {
-      reverseMatches.push({ song, index })
+    if (!normalizedName) {
+      return
+    }
+
+    if (search.includes(normalizedName)) {
+      reverseMatches.push({ song, index, length: normalizedName.length })
     }
 
     if (normalizedName.includes(search)) {
@@ -23,9 +40,7 @@ export function getMatchingSongsForSearch(songs: Song[], rawSearch: string) {
   })
 
   reverseMatches.sort(
-    (left, right) =>
-      right.song.name.length - left.song.name.length ||
-      left.index - right.index,
+    (left, right) => right.length - left.length || left.index - right.index,
   )
 
   const matchedSongIds = new Set<string>()
