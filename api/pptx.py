@@ -3,6 +3,7 @@ import json
 import os
 import hashlib
 import hmac
+import logging
 import re
 import tempfile
 import traceback
@@ -595,6 +596,37 @@ def move_slide_id_after(prs, slide_id_to_move, after_slide_id):
     sld_id_lst.insert(after_index + 1, move_el)
 
 
+def move_slide_id_before(prs, slide_id_to_move, before_slide_id):
+    """Move a presentation slide entry immediately before another entry."""
+    sld_id_lst = prs._element.find(_pn('sldIdLst'))
+    move_el = next((el for el in sld_id_lst.findall(_pn('sldId'))
+                    if int(el.get('id')) == slide_id_to_move), None)
+    before_el = next((el for el in sld_id_lst.findall(_pn('sldId'))
+                      if int(el.get('id')) == before_slide_id), None)
+    if move_el is None or before_el is None:
+        raise ValueError(
+            f"Could not find slide IDs for reordering: move={slide_id_to_move}, "
+            f"before={before_slide_id}"
+        )
+    sld_id_lst.remove(move_el)
+    sld_id_lst.insert(list(sld_id_lst).index(before_el), move_el)
+
+
+def place_slides_at_section_position(prs, slide_ids, previous_section=None, next_section=None):
+    """Place newly cloned slides between neighboring sections in deck order."""
+    previous_ids = previous_section.get('slide_ids', []) if previous_section else []
+    next_ids = next_section.get('slide_ids', []) if next_section else []
+    if previous_ids:
+        anchor = previous_ids[-1]
+        for slide_id in slide_ids:
+            move_slide_id_after(prs, slide_id, anchor)
+            anchor = slide_id
+    elif next_ids:
+        anchor = next_ids[0]
+        for slide_id in slide_ids:
+            move_slide_id_before(prs, slide_id, anchor)
+
+
 _XML_ILLEGAL_CHARS_RE = re.compile(
     '[\ud800-\udfff\ufffe\uffff]'
 )
@@ -952,15 +984,158 @@ def normalize_reference_text(reference):
     return ' '.join(str(reference or '').split())
 
 
+def append_section_slide(section, slide_id):
+    """Append a slide id to a section using that section's namespace."""
+    ns_fn = section.get('ns_fn', _pn)
+    sld_id_lst = section['element'].find(ns_fn('sldIdLst'))
+    if sld_id_lst is None:
+        sld_id_lst = etree.SubElement(section['element'], ns_fn('sldIdLst'))
+    etree.SubElement(sld_id_lst, ns_fn('sldId')).set('id', str(slide_id))
+    section['slide_ids'].append(slide_id)
+
+
+def refresh_section_slide_ids(section):
+    """Refresh a parsed section's slide ids after rewriting its XML."""
+    ns_fn = section.get('ns_fn', _pn)
+    sld_id_lst = section['element'].find(ns_fn('sldIdLst'))
+    section['slide_ids'] = [
+        int(element.get('id'))
+        for element in sld_id_lst.findall(ns_fn('sldId'))
+    ]
+
+
+def find_fallback_section(sections, excluded_names=()):
+    """Find a non-empty section suitable for creating a missing section."""
+    excluded = set(excluded_names)
+    return next((section for section in sections
+                 if section['name'] not in excluded and section['slide_ids']), None)
+
+
+def find_scripture_base_section(sections, excluded_names=()):
+    """Prefer a populated scripture section when selecting a scripture base."""
+    excluded = set(excluded_names)
+    scripture_sections = [
+        section for section in sections
+        if section['name'] not in excluded
+        and '말씀' in section['name']
+        and section['name'] != '말씀 제목'
+        and len(section['slide_ids']) >= 2
+    ]
+    return scripture_sections[0] if scripture_sections else None
+
+
+def find_scripture_title_section(sections, excluded_names=()):
+    """Prefer another scripture section when cloning a missing title slide."""
+    excluded = set(excluded_names)
+    return next(
+        (
+            section for section in sections
+            if section['name'] not in excluded
+            and '말씀' in section['name']
+            and section['name'] != '말씀 제목'
+            and section['slide_ids']
+        ),
+        find_fallback_section(sections, excluded),
+    )
+
+
+def ensure_song_section_slides(
+    prs,
+    section,
+    slide_id_map,
+    shared_base_slide_id,
+    clone_previous_section=None,
+    position_previous=None,
+    position_next=None,
+    title_source_slide=None,
+):
+    """Repair a song section with a missing title or body base slide."""
+    if len(section['slide_ids']) >= 2:
+        return section
+
+    title_only = len(section['slide_ids']) == 1
+    if len(section['slide_ids']) == 0:
+        logging.warning("Song section '%s' has no slides; creating title and base fallbacks", section['name'])
+        if clone_previous_section is not None and clone_previous_section.get('slide_ids'):
+            original_element = section['element']
+            original_parent = original_element.getparent()
+            original_next_element = original_element.getnext()
+            replacement = clone_song_section(
+                prs,
+                clone_previous_section,
+                section['name'],
+                slide_id_map,
+                shared_base_slide_id,
+            )
+            original_parent.remove(original_element)
+            if original_next_element is not None:
+                original_next_element.addprevious(replacement['element'])
+            else:
+                original_parent.append(replacement['element'])
+            place_slides_at_section_position(
+                prs,
+                replacement['slide_ids'],
+                position_previous,
+                position_next,
+            )
+            return replacement
+
+        title_source = title_source_slide or slide_id_map[shared_base_slide_id]['slide']
+        _, title_sid, _ = duplicate_slide(prs, title_source)
+        place_slides_at_section_position(prs, [title_sid], position_previous, position_next)
+        append_section_slide(section, title_sid)
+        slide_id_map = get_slide_id_map(prs)
+
+    _, base_sid, _ = duplicate_slide(prs, slide_id_map[shared_base_slide_id]['slide'])
+    move_slide_id_after(prs, base_sid, section['slide_ids'][-1])
+    append_section_slide(section, base_sid)
+    if title_only:
+        logging.warning("Song section '%s' had one slide; cloned a fallback body base", section['name'])
+    return section
+
+
+def ensure_scripture_section_slides(prs, sections, section, slide_id_map):
+    """Repair a scripture section with missing title/body slides."""
+    if len(section['slide_ids']) >= 2:
+        return section, get_slide_id_map(prs)
+
+    if len(section['slide_ids']) == 0:
+        source = find_scripture_title_section(sections, {section['name']})
+        if source is None:
+            raise ValueError(f"Scripture section '{section['name']}' has no usable fallback slides")
+        _, title_sid, _ = duplicate_slide(prs, slide_id_map[source['slide_ids'][0]]['slide'])
+        section_index = sections.index(section)
+        previous_section = sections[section_index - 1] if section_index > 0 else None
+        next_section = sections[section_index + 1] if section_index + 1 < len(sections) else None
+        place_slides_at_section_position(prs, [title_sid], previous_section, next_section)
+        append_section_slide(section, title_sid)
+        logging.warning(
+            "Scripture section '%s' had no title slide; cloned one from '%s'",
+            section['name'],
+            source['name'],
+        )
+
+    slide_id_map = get_slide_id_map(prs)
+    source = find_scripture_base_section(sections, {section['name']})
+    source_base = None
+    if source and len(source['slide_ids']) >= 2:
+        source_base = slide_id_map[source['slide_ids'][1]]['slide']
+    if source_base is None:
+        source_base = slide_id_map[section['slide_ids'][0]]['slide']
+    _, base_sid, _ = duplicate_slide(prs, source_base)
+    move_slide_id_after(prs, base_sid, section['slide_ids'][-1])
+    append_section_slide(section, base_sid)
+    logging.warning("Scripture section '%s' had fewer than 2 slides; cloned a fallback body base", section['name'])
+    return section, get_slide_id_map(prs)
+
+
 def process_scripture_section(prs, scripture, section, slide_id_map):
     """Process scripture: inject reference, clone body base per page, update section."""
     slide_ids = section['slide_ids']
 
+    # Internal invariant: fallback repair runs before this function.
     if len(slide_ids) < 2:
-        raise ValueError(
-            f"Section '{section['name']}' needs at least 2 slides (title + base), "
-            f"but has {len(slide_ids)}"
-        )
+        raise ValueError(f"Section '{section['name']}' needs a fallback before processing")
 
     title_slide_id = slide_ids[0]
     body_base_slide_id = slide_ids[1]
@@ -1041,6 +1216,7 @@ def process_scripture_section(prs, scripture, section, slide_id_map):
         entry = etree.SubElement(sld_id_lst, ns_fn('sldId'))
         entry.set('id', str(gen_sid))
 
+    refresh_section_slide_ids(section)
     return len(generated_slide_ids)
 
 
@@ -1089,11 +1265,9 @@ def process_song_section(prs, song, section, slide_id_map, shared_base_slide_id)
     """Process a single song: inject title, clone base slide for lyrics, update section."""
     slide_ids = section['slide_ids']
 
+    # Internal invariant: fallback repair runs before this function.
     if len(slide_ids) < 2:
-        raise ValueError(
-            f"Section '{section['name']}' needs at least 2 slides (title + base), "
-            f"but has {len(slide_ids)}"
-        )
+        raise ValueError(f"Section '{section['name']}' needs a fallback before processing")
 
     title_slide_id = slide_ids[0]
     section_base_slide_id = slide_ids[1]
@@ -1188,6 +1362,7 @@ def process_song_section(prs, song, section, slide_id_map, shared_base_slide_id)
         entry = etree.SubElement(sld_id_lst, ns_fn('sldId'))
         entry.set('id', str(gen_sid))
 
+    refresh_section_slide_ids(section)
     return len(generated_slide_ids)
 
 
@@ -1225,6 +1400,24 @@ def clone_song_section(prs, previous_section, name, slide_id_map, shared_base_sl
         'element': section_el,
         'ns_fn': ns_fn,
     }
+
+
+def find_section_position_neighbors(sections, section):
+    """Find the nearest populated sections around a section's original slot."""
+    try:
+        index = sections.index(section)
+    except ValueError:
+        return None, None
+
+    previous = next(
+        (candidate for candidate in reversed(sections[:index]) if candidate['slide_ids']),
+        None,
+    )
+    following = next(
+        (candidate for candidate in sections[index + 1:] if candidate['slide_ids']),
+        None,
+    )
+    return previous, following
 
 
 def process_all_songs(prs, songs, sections=None, slide_id_map=None):
@@ -1271,6 +1464,26 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
                 shared_base_slide_id = section['slide_ids'][1]
                 break
 
+    # A template may contain only title slides. Clone one as a disposable body
+    # base, keeping this fallback strictly within the song path.
+    if shared_base_slide_id is None:
+        source_slide = next(
+            (slide_id_map[s['slide_ids'][0]]['slide'] for _, s in song_sections
+             if s is not None and s['slide_ids']),
+            None,
+        )
+        if source_slide is None:
+            raise ValueError(
+                "No song section has a slide to use as a lyric base"
+            )
+        _, shared_base_slide_id, _ = duplicate_slide(prs, source_slide)
+        fallback_slide = get_slide_id_map(prs)[shared_base_slide_id]['slide']
+        fallback_textbox = get_first_textbox(fallback_slide)
+        if fallback_textbox:
+            inject_text_into_shape(fallback_textbox, '')
+        slide_id_map = get_slide_id_map(prs)
+        logging.warning("No song body base found; cloned a disposable fallback base")
+
     if shared_base_slide_id is None:
         raise ValueError("No section has a base slide (slide_ids[1]) to use as shared base")
 
@@ -1278,12 +1491,45 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
     songs_processed = 0
 
     previous_section = None
-    for song, section in song_sections:
+    for song_index, (song, section) in enumerate(song_sections):
+        position_previous, position_next = find_section_position_neighbors(sections, section)
+        if position_previous is None and position_next is None:
+            position_previous = previous_section
+
+        title_source_slide = None
+        if section is not None and not section['slide_ids']:
+            if previous_section is not None and previous_section.get('slide_ids'):
+                title_source_slide = slide_id_map[previous_section['slide_ids'][0]]['slide']
+            later_song_section = next(
+                (
+                    candidate_section
+                    for _, candidate_section in song_sections[song_index + 1:]
+                    if candidate_section is not None and candidate_section['slide_ids']
+                ),
+                None,
+            )
+            if title_source_slide is None and later_song_section is not None:
+                title_source_slide = slide_id_map[later_song_section['slide_ids'][0]]['slide']
         if section is None:
             section = clone_song_section(
                 prs, previous_section, song['section_name'], slide_id_map, shared_base_slide_id
             )
             slide_id_map = get_slide_id_map(prs)
+        section = ensure_song_section_slides(
+            prs,
+            section,
+            slide_id_map,
+            shared_base_slide_id,
+            previous_section,
+            position_previous,
+            position_next,
+            title_source_slide,
+        )
+        for section_index, existing_section in enumerate(sections):
+            if existing_section['name'] == song['section_name']:
+                sections[section_index] = section
+                break
+        slide_id_map = get_slide_id_map(prs)
         slides = process_song_section(prs, song, section, slide_id_map, shared_base_slide_id)
         total_slides += slides
         songs_processed += 1
@@ -1382,6 +1628,10 @@ def process_export(prs, songs, scripture=None, text_overrides=None):
                 f"Section '{section_name}' not found in template. "
                 f"Available sections: {available}"
             )
+
+        section, slide_id_map = ensure_scripture_section_slides(
+            prs, sections, section, slide_id_map
+        )
 
         in_section_sermon_title_slide_id = find_sermon_title_slide_id(
             section['slide_ids'][2:],

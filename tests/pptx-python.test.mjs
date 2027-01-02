@@ -469,6 +469,256 @@ test('first song section missing from the template still fails', () => {
   assert.match(result.stderr, /Section '찬양 9' not found in template/);
 });
 
+const fallbackSectionScript = `
+import importlib.util
+import io
+import json
+from pathlib import Path
+
+from lxml import etree
+from pptx import Presentation
+
+spec = importlib.util.spec_from_file_location("pptx_api", Path("api/pptx.py"))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+prs = Presentation()
+layout = prs.slide_layouts[6]
+section_lst = etree.SubElement(prs._element, module._pn("sectionLst"))
+
+def add_section(name, texts):
+    section = etree.SubElement(section_lst, module._pn("section"), name=name, id="{%s}" % name)
+    ids = etree.SubElement(section, module._pn("sldIdLst"))
+    for text in texts:
+        slide = prs.slides.add_slide(layout)
+        slide.shapes.add_textbox(0, 0, 1000000, 1000000).text = text
+        etree.SubElement(ids, module._pn("sldId"), id=str(slide.slide_id))
+
+payload = json.loads(__import__('sys').argv[1])
+add_section("찬양 1", ["song title"])
+if payload.get("song_mode") == "all-title":
+    add_section("찬양 2", ["song title 2"])
+else:
+    add_section("찬양 2", [])
+if payload["scripture_mode"] == "title":
+    add_section("봉독 말씀", ["scripture title"])
+elif payload["scripture_mode"] == "empty":
+    add_section("봉독 말씀", [])
+
+songs = [
+    {"title": "곡 1", "section_name": "찬양 1", "section_order": ["V", "C"],
+     "lyrics": ["v", "c"], "section_lyrics_map": {"0": [0], "1": [1]}},
+    {"title": "곡 2", "section_name": "찬양 2", "section_order": ["V"],
+     "lyrics": ["v2"], "section_lyrics_map": {"0": [0]}},
+]
+scripture = {"section_name": "봉독 말씀", "reference": "요 3:16",
+             "pages": [{"title": "요 3:16", "reference": "요 3:16", "text": "본문"}]}
+stats = module.process_export(prs, songs, scripture)
+output = io.BytesIO()
+prs.save(output)
+output.seek(0)
+saved = Presentation(output)
+sections = module.parse_sections(saved)
+section_by_slide = {
+    sid: section["name"]
+    for section in sections
+    for sid in section["slide_ids"]
+}
+ordered_slides = [
+    (section_by_slide[slide.slide_id], [shape.text for shape in slide.shapes if shape.has_text_frame])
+    for slide in saved.slides
+]
+print(json.dumps({
+    "songs_generated": stats["slides_generated"],
+    "scripture_generated": stats["scripture_slides_generated"],
+    "sections": {s["name"]: len(s["slide_ids"]) for s in sections},
+    "ordered_slides": ordered_slides,
+}, ensure_ascii=False))
+`;
+
+for (const scriptureMode of ['title', 'empty']) {
+  test(`PPTX export falls back for ${scriptureMode} scripture and song sections`, () => {
+    const result = spawnSync(pythonExecutable, ['-c', fallbackSectionScript, JSON.stringify({ scripture_mode: scriptureMode, song_mode: 'mixed' })], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout.trim());
+    assert.equal(output.songs_generated, 5);
+    assert.equal(output.scripture_generated, 1);
+    assert.equal(output.sections['찬양 1'], 4);
+    assert.equal(output.sections['찬양 2'], 3);
+    assert.equal(output.sections['봉독 말씀'], 2);
+    const expectedPrefix = ['찬양 1', '찬양 1', '찬양 1', '찬양 1'];
+    assert.deepEqual(output.ordered_slides.slice(0, expectedPrefix.length).map(([name]) => name), expectedPrefix);
+    assert.deepEqual(output.ordered_slides.filter(([name]) => name === '찬양 1').map(([, texts]) => texts[0]), [
+      '곡 1', 'v', 'c', '',
+    ]);
+    assert.deepEqual(output.ordered_slides.filter(([name]) => name === '찬양 2').map(([, texts]) => texts[0]), [
+      '곡 2', 'v2', '',
+    ]);
+    assert.deepEqual(output.ordered_slides.filter(([name]) => name === '봉독 말씀').map(([, texts]) => texts[0]), [
+      '요 3:16', '본문',
+    ]);
+  });
+}
+
+test('all title-only song sections stay in song order and retain generated text', () => {
+  const result = spawnSync(pythonExecutable, ['-c', fallbackSectionScript, JSON.stringify({
+    scripture_mode: 'title',
+    song_mode: 'all-title',
+  })], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout.trim());
+  assert.deepEqual(output.ordered_slides.map(([name]) => name), [
+    '찬양 1', '찬양 1', '찬양 1', '찬양 1',
+    '찬양 2', '찬양 2', '찬양 2',
+    '봉독 말씀', '봉독 말씀',
+  ]);
+  assert.deepEqual(output.ordered_slides.filter(([name]) => name === '찬양 2').map(([, texts]) => texts[0]), [
+    '곡 2', 'v2', '',
+  ]);
+});
+
+test('missing scripture section keeps the existing not-found error', () => {
+  const result = spawnSync(pythonExecutable, ['-c', fallbackSectionScript, JSON.stringify({
+    scripture_mode: 'missing',
+    song_mode: 'mixed',
+  })], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Section '봉독 말씀' not found in template/);
+});
+
+const songPlacementScript = `
+import importlib.util
+import io
+import json
+import sys
+from lxml import etree
+from pptx import Presentation
+
+spec = importlib.util.spec_from_file_location("pptx_api", "api/pptx.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+payload = json.loads(sys.argv[1])
+prs = Presentation()
+section_lst = etree.SubElement(prs._element, module._pn("sectionLst"))
+
+def add_section(name, texts):
+    section = etree.SubElement(section_lst, module._pn("section"), name=name)
+    ids = etree.SubElement(section, module._pn("sldIdLst"))
+    for text in texts:
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide.shapes.add_textbox(0, 0, 1000000, 1000000).text = text
+        if payload.get("markers"):
+            slide.shapes.add_textbox(1000000, 0, 1000000, 1000000).text = "marker:" + text
+        etree.SubElement(ids, module._pn("sldId"), id=str(slide.slide_id))
+
+if payload["case"] == "no-song-slides":
+    add_section("광고", ["advertisement"])
+    add_section("찬양 1", [])
+    add_section("찬양 2", [])
+    songs = [
+        {"title": "곡 1", "section_name": "찬양 1", "section_order": ["V"],
+         "lyrics": ["song 1 lyric"], "section_lyrics_map": {"0": [0]}},
+        {"title": "곡 2", "section_name": "찬양 2", "section_order": ["V"],
+         "lyrics": ["song 2 lyric"], "section_lyrics_map": {"0": [0]}},
+    ]
+elif payload["case"] == "advertisement":
+    add_section("찬양 1", ["song 1 title", "song 1 base"])
+    add_section("광고", ["advertisement"])
+    add_section("찬양 2", [])
+    songs = [
+        {"title": "곡 1", "section_name": "찬양 1", "section_order": ["V"],
+         "lyrics": ["song 1 lyric"], "section_lyrics_map": {"0": [0]}},
+        {"title": "곡 2", "section_name": "찬양 2", "section_order": ["V"],
+         "lyrics": ["song 2 lyric"], "section_lyrics_map": {"0": [0]}},
+    ]
+else:
+    add_section("찬양 1", [])
+    add_section("찬양 2", [])
+    add_section("찬양 3", ["song 3 title", "song 3 base"])
+    songs = [
+        {"title": "곡 1", "section_name": "찬양 1", "section_order": ["V"],
+         "lyrics": ["song 1 lyric"], "section_lyrics_map": {"0": [0]}},
+        {"title": "곡 2", "section_name": "찬양 2", "section_order": ["V"],
+         "lyrics": ["song 2 lyric"], "section_lyrics_map": {"0": [0]}},
+        {"title": "곡 3", "section_name": "찬양 3", "section_order": ["V"],
+         "lyrics": ["song 3 lyric"], "section_lyrics_map": {"0": [0]}},
+    ]
+
+module.process_export(prs, songs)
+output = io.BytesIO()
+prs.save(output)
+output.seek(0)
+saved = Presentation(output)
+sections = module.parse_sections(saved)
+section_by_slide = {
+    sid: section["name"]
+    for section in sections
+    for sid in section["slide_ids"]
+}
+print(json.dumps([
+    [section_by_slide[slide.slide_id], [shape.text for shape in slide.shapes if shape.has_text_frame]]
+    for slide in saved.slides
+], ensure_ascii=False))
+`;
+
+test('empty song section remains after an intervening non-song section', () => {
+  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'advertisement', markers: true })], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim()), [
+    ['찬양 1', ['곡 1', 'marker:song 1 title']],
+    ['찬양 1', ['song 1 lyric', 'marker:song 1 base']],
+    ['찬양 1', ['', 'marker:song 1 base']],
+    ['광고', ['advertisement', 'marker:advertisement']],
+    ['찬양 2', ['곡 2', 'marker:song 1 title']],
+    ['찬양 2', ['song 2 lyric', 'marker:song 1 base']],
+    ['찬양 2', ['', 'marker:song 1 base']],
+  ]);
+});
+
+test('consecutive empty first song sections are placed before the first populated song', () => {
+  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'leading-empty', markers: true })], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const slides = JSON.parse(result.stdout.trim());
+  assert.deepEqual(slides.map(([name]) => name), [
+    '찬양 1', '찬양 1', '찬양 1',
+    '찬양 2', '찬양 2', '찬양 2',
+    '찬양 3', '찬양 3', '찬양 3',
+  ]);
+  assert.deepEqual(slides.filter(([name]) => name === '찬양 1').map(([, texts]) => texts[0]), [
+    '곡 1', 'song 1 lyric', '',
+  ]);
+  assert.deepEqual(slides.filter(([name]) => name === '찬양 1').map(([, texts]) => texts[1]), [
+    'marker:song 3 title', 'marker:song 3 base', 'marker:song 3 base',
+  ]);
+  assert.deepEqual(slides.filter(([name]) => name === '찬양 2').map(([, texts]) => texts[1]), [
+    'marker:song 3 title', 'marker:song 3 base', 'marker:song 3 base',
+  ]);
+});
+
+test('song export fails when no song section has any source slide', () => {
+  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'no-song-slides' })], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /No song section has a slide to use as a lyric base/);
+});
+
 const scriptureDeckScript = `
 import io
 import json
