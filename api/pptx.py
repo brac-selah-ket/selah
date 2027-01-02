@@ -1024,13 +1024,29 @@ def find_scripture_base_section(sections, excluded_names=()):
     return scripture_sections[0] if scripture_sections else None
 
 
+def find_scripture_title_section(sections, excluded_names=()):
+    """Prefer another scripture section when cloning a missing title slide."""
+    excluded = set(excluded_names)
+    return next(
+        (
+            section for section in sections
+            if section['name'] not in excluded
+            and '말씀' in section['name']
+            and section['name'] != '말씀 제목'
+            and section['slide_ids']
+        ),
+        find_fallback_section(sections, excluded),
+    )
+
+
 def ensure_song_section_slides(
     prs,
     section,
     slide_id_map,
     shared_base_slide_id,
-    previous_section=None,
-    next_section=None,
+    clone_previous_section=None,
+    position_previous=None,
+    position_next=None,
     title_source_slide=None,
 ):
     """Repair a song section with a missing title or body base slide."""
@@ -1040,13 +1056,13 @@ def ensure_song_section_slides(
     title_only = len(section['slide_ids']) == 1
     if len(section['slide_ids']) == 0:
         logging.warning("Song section '%s' has no slides; creating title and base fallbacks", section['name'])
-        if previous_section is not None and previous_section.get('slide_ids'):
+        if clone_previous_section is not None and clone_previous_section.get('slide_ids'):
             original_element = section['element']
             original_parent = original_element.getparent()
             original_next_element = original_element.getnext()
             replacement = clone_song_section(
                 prs,
-                previous_section,
+                clone_previous_section,
                 section['name'],
                 slide_id_map,
                 shared_base_slide_id,
@@ -1059,14 +1075,14 @@ def ensure_song_section_slides(
             place_slides_at_section_position(
                 prs,
                 replacement['slide_ids'],
-                previous_section,
-                next_section,
+                position_previous,
+                position_next,
             )
             return replacement
 
         title_source = title_source_slide or slide_id_map[shared_base_slide_id]['slide']
         _, title_sid, _ = duplicate_slide(prs, title_source)
-        place_slides_at_section_position(prs, [title_sid], previous_section, next_section)
+        place_slides_at_section_position(prs, [title_sid], position_previous, position_next)
         append_section_slide(section, title_sid)
         slide_id_map = get_slide_id_map(prs)
 
@@ -1084,7 +1100,7 @@ def ensure_scripture_section_slides(prs, sections, section, slide_id_map):
         return section, get_slide_id_map(prs)
 
     if len(section['slide_ids']) == 0:
-        source = find_fallback_section(sections, {section['name']})
+        source = find_scripture_title_section(sections, {section['name']})
         if source is None:
             raise ValueError(f"Scripture section '{section['name']}' has no usable fallback slides")
         _, title_sid, _ = duplicate_slide(prs, slide_id_map[source['slide_ids'][0]]['slide'])
@@ -1093,6 +1109,11 @@ def ensure_scripture_section_slides(prs, sections, section, slide_id_map):
         next_section = sections[section_index + 1] if section_index + 1 < len(sections) else None
         place_slides_at_section_position(prs, [title_sid], previous_section, next_section)
         append_section_slide(section, title_sid)
+        logging.warning(
+            "Scripture section '%s' had no title slide; cloned one from '%s'",
+            section['name'],
+            source['name'],
+        )
 
     slide_id_map = get_slide_id_map(prs)
     source = find_scripture_base_section(sections, {section['name']})
@@ -1452,7 +1473,9 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
             None,
         )
         if source_slide is None:
-            source_slide = prs.slides.add_slide(prs.slide_layouts[6])
+            raise ValueError(
+                "No song section has a slide to use as a lyric base"
+            )
         _, shared_base_slide_id, _ = duplicate_slide(prs, source_slide)
         fallback_slide = get_slide_id_map(prs)[shared_base_slide_id]['slide']
         fallback_textbox = get_first_textbox(fallback_slide)
@@ -1475,6 +1498,8 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
 
         title_source_slide = None
         if section is not None and not section['slide_ids']:
+            if previous_section is not None and previous_section.get('slide_ids'):
+                title_source_slide = slide_id_map[previous_section['slide_ids'][0]]['slide']
             later_song_section = next(
                 (
                     candidate_section
@@ -1483,7 +1508,7 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
                 ),
                 None,
             )
-            if later_song_section is not None:
+            if title_source_slide is None and later_song_section is not None:
                 title_source_slide = slide_id_map[later_song_section['slide_ids'][0]]['slide']
         if section is None:
             section = clone_song_section(
@@ -1495,6 +1520,7 @@ def process_all_songs(prs, songs, sections=None, slide_id_map=None):
             section,
             slide_id_map,
             shared_base_slide_id,
+            previous_section,
             position_previous,
             position_next,
             title_source_slide,

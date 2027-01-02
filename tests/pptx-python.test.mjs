@@ -549,9 +549,7 @@ for (const scriptureMode of ['title', 'empty']) {
     assert.equal(output.sections['찬양 1'], 4);
     assert.equal(output.sections['찬양 2'], 3);
     assert.equal(output.sections['봉독 말씀'], 2);
-    const expectedPrefix = scriptureMode === 'missing'
-      ? ['봉독 말씀', '봉독 말씀', '찬양 1']
-      : ['찬양 1', '찬양 1', '찬양 1', '찬양 1'];
+    const expectedPrefix = ['찬양 1', '찬양 1', '찬양 1', '찬양 1'];
     assert.deepEqual(output.ordered_slides.slice(0, expectedPrefix.length).map(([name]) => name), expectedPrefix);
     assert.deepEqual(output.ordered_slides.filter(([name]) => name === '찬양 1').map(([, texts]) => texts[0]), [
       '곡 1', 'v', 'c', '',
@@ -618,9 +616,21 @@ def add_section(name, texts):
     for text in texts:
         slide = prs.slides.add_slide(prs.slide_layouts[6])
         slide.shapes.add_textbox(0, 0, 1000000, 1000000).text = text
+        if payload.get("markers"):
+            slide.shapes.add_textbox(1000000, 0, 1000000, 1000000).text = "marker:" + text
         etree.SubElement(ids, module._pn("sldId"), id=str(slide.slide_id))
 
-if payload["case"] == "advertisement":
+if payload["case"] == "no-song-slides":
+    add_section("광고", ["advertisement"])
+    add_section("찬양 1", [])
+    add_section("찬양 2", [])
+    songs = [
+        {"title": "곡 1", "section_name": "찬양 1", "section_order": ["V"],
+         "lyrics": ["song 1 lyric"], "section_lyrics_map": {"0": [0]}},
+        {"title": "곡 2", "section_name": "찬양 2", "section_order": ["V"],
+         "lyrics": ["song 2 lyric"], "section_lyrics_map": {"0": [0]}},
+    ]
+elif payload["case"] == "advertisement":
     add_section("찬양 1", ["song 1 title", "song 1 base"])
     add_section("광고", ["advertisement"])
     add_section("찬양 2", [])
@@ -661,20 +671,24 @@ print(json.dumps([
 `;
 
 test('empty song section remains after an intervening non-song section', () => {
-  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'advertisement' })], {
+  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'advertisement', markers: true })], {
     cwd: repoRoot,
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout.trim()), [
-    ['찬양 1', ['곡 1']], ['찬양 1', ['song 1 lyric']], ['찬양 1', ['']],
-    ['광고', ['advertisement']],
-    ['찬양 2', ['곡 2']], ['찬양 2', ['song 2 lyric']], ['찬양 2', ['']],
+    ['찬양 1', ['곡 1', 'marker:song 1 title']],
+    ['찬양 1', ['song 1 lyric', 'marker:song 1 base']],
+    ['찬양 1', ['', 'marker:song 1 base']],
+    ['광고', ['advertisement', 'marker:advertisement']],
+    ['찬양 2', ['곡 2', 'marker:song 1 title']],
+    ['찬양 2', ['song 2 lyric', 'marker:song 1 base']],
+    ['찬양 2', ['', 'marker:song 1 base']],
   ]);
 });
 
 test('consecutive empty first song sections are placed before the first populated song', () => {
-  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'leading-empty' })], {
+  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'leading-empty', markers: true })], {
     cwd: repoRoot,
     encoding: 'utf8',
   });
@@ -688,6 +702,21 @@ test('consecutive empty first song sections are placed before the first populate
   assert.deepEqual(slides.filter(([name]) => name === '찬양 1').map(([, texts]) => texts[0]), [
     '곡 1', 'song 1 lyric', '',
   ]);
+  assert.deepEqual(slides.filter(([name]) => name === '찬양 1').map(([, texts]) => texts[1]), [
+    'marker:song 3 title', 'marker:song 3 base', 'marker:song 3 base',
+  ]);
+  assert.deepEqual(slides.filter(([name]) => name === '찬양 2').map(([, texts]) => texts[1]), [
+    'marker:song 3 title', 'marker:song 3 base', 'marker:song 3 base',
+  ]);
+});
+
+test('song export fails when no song section has any source slide', () => {
+  const result = spawnSync(pythonExecutable, ['-c', songPlacementScript, JSON.stringify({ case: 'no-song-slides' })], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /No song section has a slide to use as a lyric base/);
 });
 
 const scriptureDeckScript = `
